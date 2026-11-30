@@ -527,6 +527,32 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertNotIn("T-B", tied[0].txn_ids)
         self.assertEqual(tied[0].amount_hkd, 15000)
 
+    def test_cycle_times_the_earlier_hop_and_drops_the_loop(self) -> None:
+        refused = graph_cases(
+            self._cycle(
+                [
+                    ("T-EARLY", "A", "B", 5000, "2026-03-01T10:00:00"),
+                    ("T-LATE", "A", "B", 5000, "2026-03-04T10:00:00"),
+                    ("T2", "B", "C", 5000, "2026-03-04T11:00:00"),
+                    ("T3", "C", "A", 5000, "2026-03-04T12:00:00"),
+                ]
+            )
+        )
+        self.assertEqual(refused, ())
+
+        kept = graph_cases(
+            self._cycle(
+                [
+                    ("T-LATE", "A", "B", 5000, "2026-03-04T10:00:00"),
+                    ("T2", "B", "C", 5000, "2026-03-04T11:00:00"),
+                    ("T3", "C", "A", 5000, "2026-03-04T12:00:00"),
+                ]
+            )
+        )
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(set(kept[0].txn_ids), {"T-LATE", "T2", "T3"})
+        self.assertEqual(kept[0].amount_hkd, 15000)
+
     def test_mule_pass_through_cutoffs(self) -> None:
         kept = graph_cases(self._mule())
         self.assertEqual(len(kept), 1)
