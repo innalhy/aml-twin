@@ -548,6 +548,7 @@ class DetectorBoundaryTest(unittest.TestCase):
             self._mule(outbound_at="2026-03-03T09:00:00"),
             self._mule(outbound_at="2026-03-04T22:00:01"),
             self._mule(pt_segment="merchant"),
+            self._mule(pt_segment="employer"),
         ]
         for bundle in failures:
             with self.subTest(bundle=bundle.source_name):
@@ -602,6 +603,90 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(cases[0].amount_hkd, 80000)
         self.assertNotIn("A", cases[0].account_ids)
         self.assertNotIn("H0", cases[0].txn_ids)
+
+    def test_mule_keeps_both_payments_on_one_hop(self) -> None:
+        accounts = [
+            _account("SRC"),
+            _account("PT"),
+            _account("MIX", kind="wallet", segment="wallet"),
+        ]
+        payments = [
+            _payment("T-IN", "SRC", "PT", 20000, "2026-03-03T10:00:00"),
+            _payment("T-OUT-A", "PT", "MIX", 8000, "2026-03-03T12:00:00"),
+            _payment("T-OUT-B", "PT", "MIX", 8000, "2026-03-03T13:00:00"),
+        ]
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        cases = graph_cases(_bundle(accounts, payments, wallets=wallets, source_name="repeat-hop"))
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(set(cases[0].txn_ids), {"T-IN", "T-OUT-A", "T-OUT-B"})
+        self.assertEqual(cases[0].amount_hkd, 36000)
+        self.assertIn("SRC", cases[0].account_ids)
+
+    def test_pass_through_uses_the_exact_ratio(self) -> None:
+        def bundle(outbound: int):
+            accounts = [
+                _account("SRC"),
+                _account("PT"),
+                _account("MIX", kind="wallet", segment="wallet"),
+            ]
+            payments = [
+                _payment("T-IN", "SRC", "PT", 20001, "2026-03-03T10:00:00"),
+                _payment("T-OUT", "PT", "MIX", outbound, "2026-03-03T12:00:00"),
+            ]
+            wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+            return _bundle(accounts, payments, wallets=wallets, source_name=f"ratio-{outbound}")
+
+        kept = graph_cases(bundle(15001))
+        self.assertEqual(len(kept), 1)
+        self.assertIn("SRC", kept[0].account_ids)
+        self.assertEqual(set(kept[0].txn_ids), {"T-IN", "T-OUT"})
+        self.assertEqual(kept[0].amount_hkd, 35002)
+
+        short = graph_cases(bundle(15000))
+        self.assertEqual(len(short), 1)
+        self.assertEqual(short[0].txn_ids, ("T-OUT",))
+        self.assertNotIn("SRC", short[0].account_ids)
+        self.assertEqual(short[0].amount_hkd, 15000)
+
+    def test_each_watchlist_wallet_is_its_own_case(self) -> None:
+        accounts = [
+            _account("SRC"),
+            _account("MIX-A", kind="wallet", segment="wallet"),
+            _account("MIX-B", kind="wallet", segment="wallet"),
+        ]
+        payments = [
+            _payment("T-A", "SRC", "MIX-A", 1000, "2026-03-03T10:00:00"),
+            _payment("T-B", "SRC", "MIX-B", 2000, "2026-03-03T11:00:00"),
+        ]
+        wallets = pd.DataFrame([_wallet("MIX-A"), _wallet("MIX-B")], columns=WALLET_COLUMNS)
+        cases = graph_cases(_bundle(accounts, payments, wallets=wallets, source_name="two-mixers"))
+        self.assertEqual([case.case_id for case in cases], ["G-MULE-MIX-A", "G-MULE-MIX-B"])
+        self.assertEqual(cases[0].txn_ids, ("T-A",))
+        self.assertEqual(cases[1].txn_ids, ("T-B",))
+        self.assertEqual(cases[0].amount_hkd, 1000)
+        self.assertEqual(cases[1].amount_hkd, 2000)
+        self.assertEqual(set(cases[0].account_ids), {"SRC", "MIX-A"})
+        self.assertEqual(set(cases[1].account_ids), {"SRC", "MIX-B"})
+
+    def test_mule_search_stops_after_the_path_cap(self) -> None:
+        names = [f"A{index:02d}" for index in range(20)]
+        accounts = [_account(name) for name in names]
+        accounts.append(_account("MIX", kind="wallet", segment="wallet"))
+        payments: list[dict[str, object]] = []
+        sequence = 0
+
+        def add(source: str, target: str) -> None:
+            nonlocal sequence
+            sequence += 1
+            payments.append(_payment(f"P{sequence}", source, target, 1000))
+
+        for left, source in enumerate(names):
+            for target in names[left + 1 :]:
+                add(source, target)
+            add(source, "MIX")
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        with self.assertRaisesRegex(LedgerError, r"mule-path search stopped after \d+ paths"):
+            graph_cases(_bundle(accounts, payments, wallets=wallets, source_name="dense-mule"))
 
     def _ring(self, names: str):
         accounts = [_account(name) for name in names]
@@ -787,6 +872,18 @@ class ReportColumnTest(unittest.TestCase):
         self.assertEqual(by_id.loc["T-BIG", "before_rule"], "Yes")
         self.assertEqual(by_id.loc["T-BIG", "after_rule"], "Yes")
         self.assertEqual(by_id.loc["T1", "graph_story"], "smurfing")
+
+    def test_quiet_ledger_keeps_an_empty_comparison(self) -> None:
+        bundle = _bundle(
+            [_account("A"), _account("B")],
+            [_payment("T1", "A", "B", 1000)],
+        )
+        report = run_report(bundle, 10_000)
+        self.assertEqual(report.rule_alerts, ())
+        self.assertEqual(report.graph_cases, ())
+        self.assertEqual(len(report.comparison), 0)
+        self.assertEqual(report.comparison.attrs["baseline_hkd"], 10_000)
+        self.assertEqual(report.comparison.attrs["threshold_hkd"], 10_000)
 
 
 class Neo4jGuardTest(unittest.TestCase):

@@ -447,6 +447,44 @@ class ApiTest(unittest.TestCase):
         with patch.dict("os.environ", {"TWINAML_SESSIONS_DB": ""}):
             self.assertEqual(_path_from_env(), ROOT / "data" / "local" / "sessions.sqlite")
 
+    def test_cap_drops_a_newer_closed_session_before_an_older_open_one(self) -> None:
+        use_store(store_path(), cap=2)
+        older = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        newer = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        closed = self.client.post(
+            f"/sessions/{newer}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(closed.status_code, 200, closed.text)
+        self._stamp(older, "2026-03-01T00:00:00Z")
+        self._stamp(newer, "2026-03-03T00:00:00Z")
+        third = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
+        self.assertEqual(listed, [third, older])
+        self.assertEqual(self.client.get(f"/sessions/{newer}").status_code, 404)
+        self.assertEqual(self.client.get(f"/sessions/{older}").status_code, 200)
+
+    def test_closed_session_on_the_cutoff_stays(self) -> None:
+        use_store(store_path(), ttl_seconds=60)
+        closed = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        done = self.client.post(
+            f"/sessions/{closed['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(done.status_code, 200, done.text)
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        cutoff = "2026-03-03T10:00:00Z"
+        with patch("app.sessions._cutoff", return_value=cutoff):
+            self._stamp(closed["session_id"], cutoff)
+            self._stamp(opened["session_id"], "2026-03-03T09:00:00Z")
+            self.assertEqual(self.client.get(f"/sessions/{closed['session_id']}").status_code, 200)
+            self.assertEqual(self.client.get(f"/sessions/{opened['session_id']}").status_code, 200)
+
+            self._stamp(closed["session_id"], "2026-03-03T09:59:59Z")
+            self.assertEqual(self.client.get(f"/sessions/{closed['session_id']}").status_code, 404)
+            listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
+            self.assertEqual(listed, [opened["session_id"]])
+
 
 if __name__ == "__main__":
     unittest.main()
