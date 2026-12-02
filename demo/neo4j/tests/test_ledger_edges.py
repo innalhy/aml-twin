@@ -347,6 +347,22 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(graph_cases(self._smurf(5, 10000)), ())
         self.assertEqual(graph_cases(self._smurf(5, 6000, hub_segment="merchant")), ())
         self.assertEqual(graph_cases(self._smurf(5, 6000, hub_segment="employer")), ())
+
+        funded = self._smurf(5, 6000)
+        funded.accounts.loc[funded.accounts["account_id"] == "P1", "segment"] = "merchant"
+        funded.accounts.loc[funded.accounts["account_id"] == "P2", "segment"] = "employer"
+        kept = graph_cases(funded)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+        self.assertIn("P1", kept[0].account_ids)
+        self.assertIn("P2", kept[0].account_ids)
+
+        employer_source = self._mule()
+        employer_source.accounts.loc[employer_source.accounts["account_id"] == "SRC", "segment"] = "employer"
+        mule = graph_cases(employer_source)
+        self.assertEqual(len(mule), 1)
+        self.assertIn("SRC", mule[0].account_ids)
+        self.assertEqual(set(mule[0].txn_ids), {"T-IN", "T-OUT"})
         spread = (
             "2026-03-03T10:00:00",
             "2026-03-03T11:00:00",

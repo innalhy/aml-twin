@@ -185,6 +185,28 @@ class EffectsTest(unittest.TestCase):
             apply_patch(blocked, {"risk.score_delta": 1})
         self.assertEqual(json.dumps(blocked), before)
 
+    def test_later_replace_wins_and_null_clears_a_leaf(self) -> None:
+        wiped = {"risk": {"score": 10, "flags": ["KEEP"]}}
+        added = apply_patch(
+            wiped,
+            {"risk.flags_add": ["ADDED"], "risk": {"score": 1, "flags": []}},
+        )
+        self.assertEqual(added, ["ADDED"])
+        self.assertEqual(wiped["risk"], {"score": 1, "flags": []})
+
+        rebuilt = {"risk": {"score": 10, "flags": ["OLD"]}}
+        added = apply_patch(
+            rebuilt,
+            {"risk": {"score": 3, "flags": ["BASE"]}, "risk.flags_add": ["NEXT", "BASE"]},
+        )
+        self.assertEqual(added, ["NEXT"])
+        self.assertEqual(rebuilt["risk"], {"score": 3, "flags": ["BASE", "NEXT"]})
+
+        cleared = {"kyc": {"status": "open"}, "note": "keep"}
+        self.assertEqual(apply_patch(cleared, {"kyc.status": None}), [])
+        self.assertIsNone(cleared["kyc"]["status"])
+        self.assertEqual(cleared["note"], "keep")
+
 
 class DeepfakeTest(unittest.TestCase):
     def test_eight_endings(self) -> None:
@@ -333,6 +355,86 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertTrue(overlap["poor_path"])
         self.assertTrue(overlap["incomplete"])
         self.assertFalse(overlap["rule_follow"])
+
+    def test_decision_patch_lands_before_choice_effects(self) -> None:
+        script = {
+            "case_id": "synthetic-decision-patch",
+            "title": "Synthetic",
+            "start_node_id": "n_gate",
+            "initial_twin_state": {
+                "disposition": None,
+                "phase": "open",
+                "risk": {"score": 10, "flags": []},
+            },
+            "teaching": {"acceptable_dispositions": ["held"]},
+            "rules": [
+                {"id": "R1", "flags": ["R1_ARRIVED"]},
+                {"id": "R2", "flags": ["R2_FILED"]},
+            ],
+            "nodes": [
+                {
+                    "id": "n_gate",
+                    "type": "decision",
+                    "twin_patch": {"phase": "at_gate", "risk.flags_add": ["R1_ARRIVED"]},
+                    "choices": [
+                        {"id": "hold", "label": "Hold", "next": "n_note"},
+                        {
+                            "id": "file",
+                            "label": "File",
+                            "effects": {
+                                "phase": "chosen",
+                                "risk.flags_add": ["R2_FILED"],
+                                "risk.score_delta": 5,
+                            },
+                            "next": "n_note",
+                        },
+                    ],
+                },
+                {
+                    "id": "n_note",
+                    "type": "scene",
+                    "next": "n_out",
+                    "twin_patch": {"phase": "noted"},
+                },
+                {
+                    "id": "n_out",
+                    "type": "outcome",
+                    "twin_patch": {"disposition": "held"},
+                },
+            ],
+        }
+        waiting = start_session(script)
+        self.assertEqual(waiting["status"], "open")
+        self.assertEqual(waiting["node_id"], "n_gate")
+        self.assertEqual(waiting["twin"]["phase"], "at_gate")
+        self.assertEqual(waiting["twin"]["risk"], {"score": 10, "flags": ["R1_ARRIVED"]})
+        self.assertEqual(waiting["passed_scenes"], [])
+        entered = [event for event in waiting["events"] if event["type"] == "rule_flagged"]
+        self.assertEqual(len(entered), 1)
+        self.assertEqual(entered[0]["payload"]["flags"], ["R1_ARRIVED"])
+        self.assertNotIn("choice_id", entered[0])
+        self.assertNotIn("decision_made", [event["type"] for event in waiting["events"]])
+
+        held = play(script, ["hold"])
+        self.assertEqual(held["status"], "closed")
+        self.assertEqual(held["node_id"], "n_out")
+        self.assertEqual(held["twin"]["phase"], "noted")
+        self.assertEqual(held["twin"]["disposition"], "held")
+        self.assertEqual(held["twin"]["risk"], {"score": 10, "flags": ["R1_ARRIVED"]})
+        self.assertEqual(held["passed_scenes"], ["n_note"])
+
+        filed = play(script, ["file"])
+        self.assertEqual(filed["twin"]["phase"], "noted")
+        self.assertEqual(filed["twin"]["risk"], {"score": 15, "flags": ["R1_ARRIVED", "R2_FILED"]})
+        self.assertEqual(filed["passed_scenes"], ["n_note"])
+        flagged = [event for event in filed["events"] if event["type"] == "rule_flagged"]
+        self.assertEqual(
+            [(event.get("choice_id"), event["payload"]["flags"]) for event in flagged],
+            [(None, ["R1_ARRIVED"]), ("file", ["R2_FILED"])],
+        )
+        types = [event["type"] for event in filed["events"]]
+        self.assertLess(types.index("rule_flagged"), types.index("decision_made"))
+        self.assertLess(types.index("decision_made"), types.index("session_closed"))
 
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
