@@ -148,7 +148,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
         self.assertEqual(self._stored(opened["session_id"]), before)
 
-    def test_session_id_collision_retries_then_stops(self) -> None:
+    def test_colliding_session_id_does_not_overwrite_the_existing_row(self) -> None:
         taken = "a" * 12
         conn = sqlite3.connect(store_path())
         try:
@@ -245,6 +245,15 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(json.loads(row[0])["session_id"], opened["session_id"])
         again = self.client.get(f"/sessions/{opened['session_id']}")
         self.assertEqual(again.json()["node"]["id"], opened["node"]["id"])
+
+    def test_cap_below_one_still_keeps_the_newest_session(self) -> None:
+        use_store(store_path(), cap=0)
+        first = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        second = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
+        self.assertEqual(listed, [second])
+        self.assertEqual(self.client.get(f"/sessions/{first}").status_code, 404)
+        self.assertEqual(self.client.get(f"/sessions/{second}").status_code, 200)
 
     def test_cap_drops_the_oldest_session(self) -> None:
         use_store(store_path(), cap=2)

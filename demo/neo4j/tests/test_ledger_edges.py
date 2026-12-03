@@ -8,10 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import networkx as nx
 import pandas as pd
 
-from twinaml_sandbox.constants import MAX_ACCOUNTS, MAX_TRANSACTIONS, SANDBOX_TAG
-from twinaml_sandbox.graph_story import graph_cases
+from twinaml_sandbox.constants import MAX_ACCOUNTS, MAX_TRANSACTIONS, MULE_MAX_HOPS, SANDBOX_TAG
+from twinaml_sandbox.graph_story import _PATH_CAP, graph_cases
 from twinaml_sandbox.ledger import (
     ACCOUNT_COLUMNS,
     RELATIONSHIP_COLUMNS,
@@ -26,10 +27,15 @@ from twinaml_sandbox.load import (
     load_directory,
 )
 from twinaml_sandbox.neo4j_link import (
+    COUNT_CYCLES,
+    COUNT_MIXER_PATHS,
+    COUNT_SMURF,
     Neo4jConfigError,
     Neo4jSettings,
     assert_write_confirmed,
     build_write_plan,
+    ping,
+    read_typology_counts,
     settings_from_env,
     write_bundle,
 )
@@ -548,6 +554,7 @@ class DetectorBoundaryTest(unittest.TestCase):
             self._mule(outbound_at="2026-03-03T09:00:00"),
             self._mule(outbound_at="2026-03-04T22:00:01"),
             self._mule(pt_segment="merchant"),
+            self._mule(pt_segment="employer"),
         ]
         for bundle in failures:
             with self.subTest(bundle=bundle.source_name):
@@ -585,6 +592,26 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(four[0].txn_ids, ("T1", "T2", "T3", "T4"))
         self.assertEqual(four[0].amount_hkd, 20000)
         self.assertEqual(graph_cases(self._ring("ABCDE")), ())
+
+    def test_mule_search_stops_after_five_hundred_paths(self) -> None:
+        # 12 relays by 20 direct senders is the last shape at the path cap.
+        # The account cap alone does not stop this search.
+        self.assertEqual(self._mule_path_count(12, 20), _PATH_CAP)
+        self.assertGreater(self._mule_path_count(12, 21), _PATH_CAP)
+        self.assertLess(12 + 21 + 2, MAX_ACCOUNTS)
+
+        under = graph_cases(self._bushy_mixer(12, 20))
+        self.assertEqual(len(under), 1)
+        self.assertEqual(under[0].case_id, "G-MULE-MIX")
+        self.assertEqual(under[0].amount_hkd, 20_000)
+        self.assertEqual(
+            set(under[0].account_ids),
+            {f"B{index}" for index in range(20)} | {"MIX"},
+        )
+        self.assertNotIn("S", under[0].account_ids)
+
+        with self.assertRaisesRegex(LedgerError, f"stopped after {_PATH_CAP} paths"):
+            graph_cases(self._bushy_mixer(12, 21))
 
     def test_mule_path_stops_at_four_hops(self) -> None:
         names = ("A", "B", "C", "D", "E", "MIX")
@@ -682,6 +709,50 @@ class DetectorBoundaryTest(unittest.TestCase):
         for index, (source, target) in enumerate(zip(nodes, nodes[1:] + nodes[:1], strict=True), start=1):
             hops.append((f"T{index}", source, target, 5000, times[index - 1]))
         return self._cycle(hops)
+
+    def _mule_path_count(self, left: int, right: int) -> int:
+        graph = nx.DiGraph()
+        graph.add_nodes_from(f"A{index}" for index in range(left))
+        graph.add_nodes_from(f"B{index}" for index in range(right))
+        graph.add_node("S")
+        graph.add_node("MIX")
+        for index in range(left):
+            graph.add_edge("S", f"A{index}")
+            for relay in range(right):
+                graph.add_edge(f"A{index}", f"B{relay}")
+        for relay in range(right):
+            graph.add_edge(f"B{relay}", "MIX")
+        reverse = graph.reverse(copy=False)
+        reachable = nx.single_source_shortest_path_length(reverse, "MIX", cutoff=MULE_MAX_HOPS)
+        return sum(
+            sum(1 for _ in nx.all_simple_paths(graph, source, "MIX", cutoff=MULE_MAX_HOPS))
+            for source in reachable
+            if source != "MIX"
+        )
+
+    def _bushy_mixer(self, left: int, right: int):
+        accounts = [_account("S")]
+        accounts.extend(_account(f"A{index}") for index in range(left))
+        accounts.extend(_account(f"B{index}") for index in range(right))
+        accounts.append(_account("MIX", kind="wallet", segment="wallet"))
+        payments: list[dict[str, object]] = []
+
+        def pay(source: str, target: str) -> None:
+            payments.append(_payment(f"P{len(payments) + 1}", source, target, 1000))
+
+        for index in range(left):
+            pay("S", f"A{index}")
+            for relay in range(right):
+                pay(f"A{index}", f"B{relay}")
+        for relay in range(right):
+            pay(f"B{relay}", "MIX")
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        return _bundle(
+            accounts,
+            payments,
+            wallets=wallets,
+            source_name=f"bush-{left}x{right}",
+        )
 
     def _mule(
         self,
@@ -847,6 +918,54 @@ class Neo4jGuardTest(unittest.TestCase):
         assert settings is not None
         self.assertEqual(settings.database, "neo4j")
         self.driver.assert_not_called()
+
+    def test_counts_and_ping_do_not_require_a_write_confirmation(self) -> None:
+        self.assertNotIn("NEO4J_SANDBOX_CONFIRM", os.environ)
+        settings = Neo4jSettings("bolt://127.0.0.1:7687", "reader", "secret", "classdb")
+        session = self.driver.return_value.__enter__.return_value.session.return_value.__enter__.return_value
+        answers = {
+            COUNT_SMURF: [2],
+            COUNT_CYCLES: None,
+            COUNT_MIXER_PATHS: [5],
+        }
+
+        def run(query: str, params: dict[str, str]):
+            self.assertEqual(params, {"sandbox": SANDBOX_TAG})
+            result = session.run.return_value
+            result.single.return_value = answers[query]
+            return result
+
+        session.run.side_effect = run
+        self.assertEqual(
+            read_typology_counts(settings),
+            {"smurf_hubs": 2, "cycle_paths": 0, "mixer_paths": 5},
+        )
+        self.assertEqual(
+            [call.args[0] for call in session.run.call_args_list],
+            [COUNT_SMURF, COUNT_CYCLES, COUNT_MIXER_PATHS],
+        )
+        for query in (COUNT_SMURF, COUNT_CYCLES, COUNT_MIXER_PATHS):
+            folded = query.upper()
+            self.assertNotIn("DELETE", folded)
+            self.assertNotIn("CREATE", folded)
+            self.assertNotIn("SET ", folded)
+        self.driver.return_value.__enter__.return_value.session.assert_called_with(database="classdb")
+
+        session.run.side_effect = None
+        session.run.return_value.single.return_value = None
+        with self.assertRaisesRegex(Neo4jConfigError, "did not return 1"):
+            ping(settings)
+        session.run.return_value.single.return_value = {"ok": 0}
+        with self.assertRaisesRegex(Neo4jConfigError, "did not return 1"):
+            ping(settings)
+        session.run.return_value.single.return_value = {"ok": 1}
+        self.assertEqual(ping(settings), "Connected to classdb.")
+        self.assertNotIn("DELETE", session.run.call_args.args[0].upper())
+        self.driver.assert_called_with(
+            settings.uri,
+            auth=(settings.username, settings.password),
+            connection_timeout=8,
+        )
 
     def test_write_checks_the_confirm_string_before_it_connects(self) -> None:
         bundle = _bundle([_account("A"), _account("B")], [_payment("T1", "A", "B")])
