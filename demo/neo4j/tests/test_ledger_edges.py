@@ -443,6 +443,23 @@ class DetectorBoundaryTest(unittest.TestCase):
 
         self.assertEqual(graph_cases(self._smurf(5, 6000, hub_kind="wallet")), ())
 
+    def test_padded_narrative_labels_collapse_and_blank_notes_are_dropped(self) -> None:
+        accounts = [
+            _account("A", case_label="  triad-cashflow-001  ", kyc_narrative="  loan memo  "),
+            _account("B", case_label="   ", kyc_narrative="   "),
+            _account("C", case_label="triad-cashflow-001", kyc_narrative="loan memo"),
+        ]
+        payments = [
+            _payment("T1", "A", "B", 5000, "2026-03-03T10:00:00"),
+            _payment("T2", "B", "C", 5000, "2026-03-03T11:00:00"),
+            _payment("T3", "C", "A", 5000, "2026-03-03T12:00:00"),
+        ]
+        cases = graph_cases(_bundle(accounts, payments, source_name="trimmed-labels"))
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].narrative_labels, ("triad-cashflow-001",))
+        self.assertEqual(cases[0].kyc_notes, ("A: loan memo", "C: loan memo"))
+        self.assertNotIn("B:", " ".join(cases[0].kyc_notes))
+
     def test_cycle_cutoffs(self) -> None:
         closed = graph_cases(
             self._cycle(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 
@@ -56,7 +57,11 @@ def apply_patch(twin: dict[str, Any], patch: dict[str, Any] | None) -> list[str]
                     added.append(item)
             continue
         if last == "score_delta":
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
                 raise ScriptError(f"{key} must be a finite number")
             target = parts[:-1] + ["score"]
             parent = _parent(twin, target)

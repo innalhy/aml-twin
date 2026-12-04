@@ -185,6 +185,26 @@ class EffectsTest(unittest.TestCase):
             apply_patch(blocked, {"risk.score_delta": 1})
         self.assertEqual(json.dumps(blocked), before)
 
+    def test_non_finite_score_delta_is_refused(self) -> None:
+        twin = {"risk": {"score": 10, "flags": ["R1_BLOCK"]}}
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                before = json.dumps(twin)
+                with self.assertRaisesRegex(ScriptError, "must be a finite number"):
+                    apply_patch(twin, {"risk.score_delta": value})
+                self.assertEqual(json.dumps(twin), before)
+                self.assertEqual(twin["risk"]["score"], 10)
+                self.assertEqual(twin["risk"]["flags"], ["R1_BLOCK"])
+
+    def test_object_replace_drops_siblings_and_a_dotted_replace_does_not(self) -> None:
+        twin = {
+            "kyc": {"status": "open", "liveness_failures": 2},
+            "account": {"opened": True, "holds": ["outbound"]},
+        }
+        apply_patch(twin, {"kyc": {"status": "rejected"}, "account.holds": []})
+        self.assertEqual(twin["kyc"], {"status": "rejected"})
+        self.assertEqual(twin["account"], {"opened": True, "holds": []})
+
 
 class DeepfakeTest(unittest.TestCase):
     def test_eight_endings(self) -> None:
