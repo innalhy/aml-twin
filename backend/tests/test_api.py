@@ -256,6 +256,28 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(listed, [ids[2], ids[1]])
         self.assertEqual(self.client.get(f"/sessions/{ids[0]}").status_code, 404)
 
+    def test_a_session_that_closes_on_open_is_dropped_while_an_older_open_row_stays(self) -> None:
+        use_store(store_path(), cap=1)
+        older = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        script = {
+            "case_id": "closes-on-open",
+            "title": "Already closed",
+            "start_node_id": "n_out",
+            "initial_twin_state": {"disposition": "held"},
+            "teaching": {"acceptable_dispositions": ["held"]},
+            "nodes": [{"id": "n_out", "type": "outcome", "title": "Done", "prompt": ""}],
+        }
+        with patch("app.sessions.get_script", return_value=script):
+            created = open_session("closes-on-open")
+        self.assertEqual(created["status"], "closed")
+        self.assertEqual(created["teaching"]["bucket"], "acceptable")
+        self.assertTrue(created["teaching"]["rule_follow"])
+        self.assertIsNone(fetch_state(created["session_id"]))
+        self.assertEqual(self.client.get(f"/sessions/{created['session_id']}").status_code, 404)
+        listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
+        self.assertEqual(listed, [older["session_id"]])
+        self.assertEqual(self.client.get(f"/sessions/{older['session_id']}").status_code, 200)
+
     def test_cap_drops_a_closed_session_before_an_open_one(self) -> None:
         use_store(store_path(), cap=2)
         first = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()

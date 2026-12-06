@@ -334,6 +334,53 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertTrue(overlap["incomplete"])
         self.assertFalse(overlap["rule_follow"])
 
+    def test_acceptable_loses_when_the_disposition_is_also_poor_or_incomplete(self) -> None:
+        script = _script(
+            "n_out",
+            [{"id": "n_out", "type": "outcome"}],
+            teaching={
+                "acceptable_dispositions": ["held", "partial"],
+                "poor_dispositions": ["held"],
+                "incomplete_dispositions": ["partial"],
+            },
+        )
+        held = teaching_mark(script, "held")
+        self.assertEqual(held["bucket"], "poor")
+        self.assertTrue(held["poor_path"])
+        self.assertFalse(held["incomplete"])
+        self.assertFalse(held["rule_follow"])
+
+        partial = teaching_mark(script, "partial")
+        self.assertEqual(partial["bucket"], "incomplete")
+        self.assertTrue(partial["incomplete"])
+        self.assertFalse(partial["poor_path"])
+        self.assertFalse(partial["rule_follow"])
+
+    def test_override_matches_any_case_in_the_choice_id(self) -> None:
+        script = _script(
+            "n_decide",
+            [
+                {
+                    "id": "n_decide",
+                    "type": "decision",
+                    "choices": [
+                        {"id": "OVERRIDE_HOLD", "label": "Hold", "next": "n_out"},
+                        {"id": "review", "label": "Review", "next": "n_out"},
+                    ],
+                },
+                {"id": "n_out", "type": "outcome"},
+            ],
+        )
+        upper = play(script, ["OVERRIDE_HOLD"])
+        overrides = [event for event in upper["events"] if event["type"] == "override"]
+        self.assertEqual(len(overrides), 1)
+        self.assertEqual(overrides[0]["choice_id"], "OVERRIDE_HOLD")
+        self.assertEqual(overrides[0]["payload"]["flags"], [])
+        self.assertFalse(any(event["type"] == "rule_flagged" for event in upper["events"]))
+
+        plain = play(script, ["review"])
+        self.assertFalse(any(event["type"] == "override" for event in plain["events"]))
+
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
     return {
