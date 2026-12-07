@@ -420,6 +420,17 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertIn("The senders share device PHONE-9.", unnamed[0].why)
         self.assertEqual(unnamed[0].context_ids, ())
 
+    def test_one_known_device_is_not_a_shared_device(self) -> None:
+        cases = graph_cases(
+            self._smurf(5, 6000, devices={"P1": "DEV1"}, device_accounts=("DEV1",))
+        )
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].amount_hkd, 30000)
+        self.assertEqual(cases[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+        self.assertNotIn("share device", cases[0].why)
+        self.assertIn("The payment pattern is enough for this case.", cases[0].why)
+        self.assertEqual(cases[0].context_ids, ())
+
     def test_smurf_keeps_an_exact_window_and_refuses_a_wallet_hub(self) -> None:
         exact = (
             "2026-03-03T10:00:00",
@@ -555,6 +566,55 @@ class DetectorBoundaryTest(unittest.TestCase):
                 self.assertEqual(len(cases), 1)
                 self.assertEqual(cases[0].txn_ids, ("T-OUT",))
                 self.assertNotIn("SRC", cases[0].account_ids)
+
+    def test_earliest_inbound_starts_the_pass_through_clock(self) -> None:
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        accounts = [
+            _account("NOISE"),
+            _account("SRC"),
+            _account("PT"),
+            _account("MIX", kind="wallet", segment="wallet"),
+        ]
+        early = _payment("T-NOISE", "NOISE", "PT", 1000, "2026-03-03T10:00:00")
+        large = _payment("T-IN", "SRC", "PT", 20000, "2026-03-04T16:00:00")
+        on_time = _payment("T-OUT", "PT", "MIX", 16000, "2026-03-04T22:00:00")
+        late = _payment("T-OUT", "PT", "MIX", 16000, "2026-03-04T22:00:01")
+
+        kept = graph_cases(
+            _bundle(accounts, [early, large, on_time], wallets=wallets, source_name="clock-kept")
+        )
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].typology, "mule_to_mixer")
+        self.assertEqual(set(kept[0].account_ids), {"NOISE", "SRC", "PT", "MIX"})
+        self.assertEqual(set(kept[0].txn_ids), {"T-NOISE", "T-IN", "T-OUT"})
+        self.assertEqual(kept[0].amount_hkd, 37000)
+
+        dropped = graph_cases(
+            _bundle(accounts, [early, large, late], wallets=wallets, source_name="clock-dropped")
+        )
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual(set(dropped[0].account_ids), {"PT", "MIX"})
+        self.assertEqual(dropped[0].txn_ids, ("T-OUT",))
+        self.assertEqual(dropped[0].amount_hkd, 16000)
+        self.assertNotIn("SRC", dropped[0].account_ids)
+        self.assertNotIn("NOISE", dropped[0].account_ids)
+
+        without_early = graph_cases(
+            _bundle(
+                [
+                    _account("SRC"),
+                    _account("PT"),
+                    _account("MIX", kind="wallet", segment="wallet"),
+                ],
+                [large, late],
+                wallets=wallets,
+                source_name="clock-without-early",
+            )
+        )
+        self.assertEqual(len(without_early), 1)
+        self.assertEqual(set(without_early[0].account_ids), {"SRC", "PT", "MIX"})
+        self.assertEqual(set(without_early[0].txn_ids), {"T-IN", "T-OUT"})
+        self.assertEqual(without_early[0].amount_hkd, 36000)
 
     def test_mule_stops_after_four_hops_and_ignores_non_control_links(self) -> None:
         kept = graph_cases(self._mule_chain())
