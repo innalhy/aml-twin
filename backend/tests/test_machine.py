@@ -185,6 +185,16 @@ class EffectsTest(unittest.TestCase):
             apply_patch(blocked, {"risk.score_delta": 1})
         self.assertEqual(json.dumps(blocked), before)
 
+    def test_repeated_flags_append_once_and_keep_patch_order(self) -> None:
+        twin = {"risk": {"score": 10, "flags": ["KEEP"]}}
+        added = apply_patch(
+            twin,
+            {"risk.flags_add": ["NEW_B", "KEEP", "NEW_A", "NEW_B"]},
+        )
+        self.assertEqual(added, ["NEW_B", "NEW_A"])
+        self.assertEqual(twin["risk"]["flags"], ["KEEP", "NEW_B", "NEW_A"])
+        self.assertEqual(twin["risk"]["score"], 10)
+
 
 class DeepfakeTest(unittest.TestCase):
     def test_eight_endings(self) -> None:

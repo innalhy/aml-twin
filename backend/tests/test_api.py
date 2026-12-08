@@ -320,6 +320,103 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(again.json()["status"], "open")
         self.assertEqual(again.json()["node"]["id"], opened["node"]["id"])
 
+    def test_an_open_session_does_not_grade_an_early_disposition(self) -> None:
+        script = {
+            "case_id": "early-mark",
+            "title": "Early mark",
+            "start_node_id": "n1",
+            "initial_twin_state": {"disposition": None, "risk": {"score": 0, "flags": []}},
+            "teaching": {
+                "acceptable_dispositions": ["held"],
+                "poor_dispositions": ["missed"],
+            },
+            "nodes": [
+                {
+                    "id": "n1",
+                    "type": "decision",
+                    "title": "First",
+                    "prompt": "",
+                    "choices": [
+                        {
+                            "id": "miss",
+                            "label": "Miss",
+                            "effects": {"disposition": "missed"},
+                            "next": "n2",
+                        }
+                    ],
+                },
+                {
+                    "id": "n2",
+                    "type": "decision",
+                    "title": "Second",
+                    "prompt": "",
+                    "choices": [
+                        {
+                            "id": "hold",
+                            "label": "Hold",
+                            "next": "n_out",
+                        }
+                    ],
+                },
+                {
+                    "id": "n_out",
+                    "type": "outcome",
+                    "title": "Done",
+                    "prompt": "",
+                    "twin_patch": {"disposition": "held"},
+                },
+            ],
+        }
+        with patch("app.sessions.get_script", return_value=script):
+            opened = self.client.post("/sessions", json={"case_id": "early-mark"})
+            self.assertEqual(opened.status_code, 201, opened.text)
+            session_id = opened.json()["session_id"]
+            self.assertEqual(opened.json()["teaching"]["bucket"], "open")
+            self.assertIsNone(opened.json()["teaching"]["rule_follow"])
+
+            stepped = self.client.post(
+                f"/sessions/{session_id}/decisions",
+                json={"choice_id": "miss"},
+            )
+            self.assertEqual(stepped.status_code, 200, stepped.text)
+            body = stepped.json()
+            self.assertEqual(body["status"], "open")
+            self.assertEqual(body["node"]["id"], "n2")
+            self.assertEqual(body["twin"]["disposition"], "missed")
+            self.assertIsNone(body["teaching"]["disposition"])
+            self.assertEqual(body["teaching"]["bucket"], "open")
+            self.assertFalse(body["teaching"]["poor_path"])
+            self.assertIsNone(body["teaching"]["rule_follow"])
+            self.assertNotIn("session_closed", [event["type"] for event in body["events"]])
+
+            listed = self.client.get("/sessions").json()["sessions"]
+            self.assertEqual(listed[0]["session_id"], session_id)
+            self.assertIsNone(listed[0]["disposition"])
+            self.assertEqual(listed[0]["bucket"], "open")
+            self.assertFalse(listed[0]["poor_path"])
+            self.assertIsNone(listed[0]["rule_follow"])
+
+            evidence = self.client.get(f"/sessions/{session_id}/evidence")
+            self.assertEqual(evidence.status_code, 200, evidence.text)
+            card = evidence.json()
+            self.assertIsNone(card["disposition"])
+            self.assertEqual(card["bucket"], "open")
+            self.assertFalse(card["poor_path"])
+            self.assertIsNone(card["rule_follow"])
+
+            closed = self.client.post(
+                f"/sessions/{session_id}/decisions",
+                json={"choice_id": "hold"},
+            )
+            self.assertEqual(closed.status_code, 200, closed.text)
+            done = closed.json()
+            self.assertEqual(done["status"], "closed")
+            self.assertEqual(done["twin"]["disposition"], "held")
+            self.assertEqual(done["teaching"]["disposition"], "held")
+            self.assertEqual(done["teaching"]["bucket"], "acceptable")
+            self.assertTrue(done["teaching"]["rule_follow"])
+            self.assertFalse(done["teaching"]["poor_path"])
+
     def test_incomplete_exit_is_marked_on_the_dashboard(self) -> None:
         opened = self.client.post("/sessions", json={"case_id": "hk-triad-cashflow-001"})
         self.assertEqual(opened.status_code, 201, opened.text)

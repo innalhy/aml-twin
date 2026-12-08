@@ -230,6 +230,13 @@ class LedgerValidationTest(unittest.TestCase):
         self.assertEqual(bundle.accounts["account_id"].tolist(), ["A", "B"])
         self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
 
+    def test_non_finite_amounts_are_refused(self) -> None:
+        pair = [_account("A"), _account("B")]
+        for raw in ("nan", "NaN", "inf", "+inf", "-inf"):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(LedgerError, "positive whole number"):
+                    _bundle(pair, [_payment("T1", "A", "B", raw)])
+
     def test_duplicate_missing_and_oversize_books_are_refused(self) -> None:
         pair = [_account("A"), _account("B")]
         paid = [_payment("T1", "A", "B")]
@@ -442,6 +449,40 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(floor[0].txn_ids, ("T1", "T2", "T3", "T4", "T5", "T6"))
 
         self.assertEqual(graph_cases(self._smurf(5, 6000, hub_kind="wallet")), ())
+
+    def test_a_slice_under_the_band_does_not_complete_a_smurf(self) -> None:
+        def payments(last_amount: int):
+            accounts = [_account(f"P{index}") for index in range(1, 6)]
+            accounts.append(_account("HUB"))
+            rows = [
+                _payment(f"T{index}", f"P{index}", "HUB", 8000, f"2026-03-03T10:0{index}:00")
+                for index in range(1, 5)
+            ]
+            rows.append(_payment("T5", "P5", "HUB", last_amount, "2026-03-03T10:05:00"))
+            return _bundle(accounts, rows, source_name=f"band-{last_amount}")
+
+        self.assertEqual(graph_cases(payments(4999)), ())
+        kept = graph_cases(payments(5000))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].case_id, "G-SMURF-HUB")
+        self.assertEqual(kept[0].amount_hkd, 37000)
+        self.assertEqual(kept[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+        self.assertIn("P5", kept[0].account_ids)
+
+        for segment in (" merchant ", "employer "):
+            with self.subTest(segment=segment):
+                accounts = [_account(f"P{index}") for index in range(1, 6)]
+                accounts.append(_account("HUB", segment=segment))
+                rows = [
+                    _payment(f"T{index}", f"P{index}", "HUB", 6000, f"2026-03-03T10:0{index}:00")
+                    for index in range(1, 6)
+                ]
+                bundle = _bundle(accounts, rows, source_name=f"padded-{segment.strip()}")
+                self.assertEqual(graph_cases(bundle), ())
+                self.assertEqual(
+                    bundle.accounts.loc[bundle.accounts["account_id"] == "HUB", "segment"].iloc[0],
+                    segment.strip(),
+                )
 
     def test_cycle_cutoffs(self) -> None:
         closed = graph_cases(
