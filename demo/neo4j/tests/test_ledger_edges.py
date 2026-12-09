@@ -482,6 +482,30 @@ class DetectorBoundaryTest(unittest.TestCase):
         )
         self.assertEqual(graph_cases(late), ())
 
+    def test_opposite_cycles_stay_two_cases(self) -> None:
+        both_ways = [
+            ("T1", "A", "B", 5000, "2026-03-03T10:00:00"),
+            ("T2", "B", "C", 5000, "2026-03-03T11:00:00"),
+            ("T3", "C", "A", 5000, "2026-03-03T12:00:00"),
+            ("T4", "A", "C", 8000, "2026-03-03T13:00:00"),
+            ("T5", "C", "B", 8000, "2026-03-03T14:00:00"),
+            ("T6", "B", "A", 8000, "2026-03-03T15:00:00"),
+        ]
+        cases = graph_cases(self._cycle(both_ways))
+        self.assertEqual(len(cases), 2)
+        self.assertEqual({case.typology for case in cases}, {"circular_flow"})
+        by_txns = {frozenset(case.txn_ids): case for case in cases}
+        clockwise = by_txns[frozenset({"T1", "T2", "T3"})]
+        counter = by_txns[frozenset({"T4", "T5", "T6"})]
+        self.assertEqual(clockwise.account_ids, ("A", "B", "C"))
+        self.assertEqual(clockwise.txn_ids, ("T1", "T2", "T3"))
+        self.assertEqual(clockwise.amount_hkd, 15000)
+        self.assertEqual(clockwise.case_id, "G-CYCLE-1")
+        self.assertEqual(counter.account_ids, ("A", "C", "B"))
+        self.assertEqual(counter.txn_ids, ("T4", "T5", "T6"))
+        self.assertEqual(counter.amount_hkd, 24000)
+        self.assertEqual(counter.case_id, "G-CYCLE-2")
+
     def test_cycle_keeps_four_hops_and_the_earlier_payment(self) -> None:
         four = graph_cases(
             self._ring(

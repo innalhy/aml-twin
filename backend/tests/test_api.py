@@ -148,6 +148,61 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
         self.assertEqual(self._stored(opened["session_id"]), before)
 
+    def test_unknown_choice_does_not_expire_a_closed_session(self) -> None:
+        use_store(store_path(), ttl_seconds=60)
+        expired = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        closed = self.client.post(
+            f"/sessions/{expired['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(closed.status_code, 200, closed.text)
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        self._stamp(expired["session_id"], "2000-01-01T00:00:00Z")
+
+        bad = self.client.post(
+            f"/sessions/{opened['session_id']}/decisions",
+            json={"choice_id": "not-a-choice"},
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertIsNotNone(self._stored(expired["session_id"]))
+        self.assertEqual(self._stored(opened["session_id"])[1], "open")
+
+        done = self.client.post(
+            f"/sessions/{opened['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertIsNone(self._stored(expired["session_id"]))
+        self.assertEqual(self._stored(opened["session_id"])[1], "closed")
+
+    def test_decision_after_close_does_not_expire_another_session(self) -> None:
+        use_store(store_path(), ttl_seconds=60)
+        expired = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        first = self.client.post(
+            f"/sessions/{expired['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        fresh = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        second = self.client.post(
+            f"/sessions/{fresh['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(second.status_code, 200, second.text)
+        self._stamp(expired["session_id"], "2000-01-01T00:00:00Z")
+
+        late = self.client.post(
+            f"/sessions/{fresh['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(late.status_code, 409)
+        self.assertIsNotNone(self._stored(expired["session_id"]))
+        self.assertEqual(self._stored(fresh["session_id"])[1], "closed")
+
+        kept = self.client.get(f"/sessions/{fresh['session_id']}")
+        self.assertEqual(kept.status_code, 200)
+        self.assertIsNone(self._stored(expired["session_id"]))
+
     def test_session_id_collision_retries_then_stops(self) -> None:
         taken = "a" * 12
         conn = sqlite3.connect(store_path())
@@ -438,6 +493,14 @@ class ApiTest(unittest.TestCase):
         self.assertNotIn(first, listed)
         self.assertEqual(self.client.get(f"/sessions/{first}").status_code, 404)
         self.assertEqual(self.client.get(f"/sessions/{second}").status_code, 200)
+
+    def test_equal_timestamps_list_the_later_row_first(self) -> None:
+        first = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        second = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        self._stamp(first, "2026-03-03T10:00:00Z")
+        self._stamp(second, "2026-03-03T10:00:00Z")
+        listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
+        self.assertEqual(listed, [second, first])
 
     def test_relative_session_path_is_joined_to_the_repo(self) -> None:
         with patch.dict("os.environ", {"TWINAML_SESSIONS_DB": "data/local/other.sqlite"}):
