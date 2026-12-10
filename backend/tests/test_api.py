@@ -297,6 +297,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(_media("README.md"), {"media_ref": "README.md", "media_missing": False})
         missing = "data/media/no-such-clip.bin"
         self.assertEqual(_media(missing), {"media_ref": missing, "media_missing": True})
+        for ref in ("data/cases", "data/media", "data/cases/"):
+            with self.subTest(ref=ref):
+                self.assertEqual(_media(ref), {"media_ref": ref, "media_missing": True})
 
     def test_missing_session_and_blank_ids_are_refused(self) -> None:
         self.assertEqual(self.client.get("/sessions/does-not-exist").status_code, 404)

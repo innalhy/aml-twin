@@ -312,6 +312,30 @@ class LedgerValidationTest(unittest.TestCase):
             with self.assertRaisesRegex(LedgerError, "Missing accounts.csv"):
                 load_directory(Path(folder), "empty")
 
+    def test_blank_watchlist_ids_are_dropped(self) -> None:
+        accounts = [_account("A"), _account("MIX", kind="wallet", segment="wallet")]
+        paid = [_payment("T1", "A", "MIX", 20000)]
+        kept = _bundle(
+            accounts,
+            paid,
+            wallets=pd.DataFrame([_wallet("   "), _wallet("MIX")], columns=WALLET_COLUMNS),
+            source_name="blank-and-real-wallet",
+        )
+        self.assertEqual(kept.wallets["account_id"].tolist(), ["MIX"])
+        cases = graph_cases(kept)
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].case_id, "G-MULE-MIX")
+        self.assertEqual(cases[0].txn_ids, ("T1",))
+
+        blank = _bundle(
+            accounts,
+            paid,
+            wallets=pd.DataFrame([_wallet("   "), _wallet("")], columns=WALLET_COLUMNS),
+            source_name="blank-watchlist",
+        )
+        self.assertTrue(blank.wallets.empty)
+        self.assertEqual(graph_cases(blank), ())
+
 
 class AmountLineTest(unittest.TestCase):
     def test_line_includes_equals_and_refuses_a_negative_line(self) -> None:
@@ -442,6 +466,46 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(floor[0].txn_ids, ("T1", "T2", "T3", "T4", "T5", "T6"))
 
         self.assertEqual(graph_cases(self._smurf(5, 6000, hub_kind="wallet")), ())
+
+    def test_hub_self_payment_counts_as_a_smurf_payer(self) -> None:
+        accounts = [_account(f"P{index}") for index in range(1, 5)]
+        accounts.append(_account("HUB"))
+        outside = [
+            _payment(f"T{index}", f"P{index}", "HUB", 8000, "2026-03-03T10:00:00")
+            for index in range(1, 5)
+        ]
+        self.assertEqual(graph_cases(_bundle(accounts, outside, source_name="four-payers")), ())
+
+        inside = graph_cases(
+            _bundle(
+                accounts,
+                outside + [_payment("T-SELF", "HUB", "HUB", 8000, "2026-03-03T10:05:00")],
+                source_name="self-slice",
+            )
+        )
+        self.assertEqual(len(inside), 1)
+        case = inside[0]
+        self.assertEqual(case.typology, "smurfing")
+        self.assertEqual(case.case_id, "G-SMURF-HUB")
+        self.assertEqual(case.amount_hkd, 40000)
+        self.assertEqual(case.txn_ids, ("T1", "T2", "T3", "T4", "T-SELF"))
+        self.assertEqual(case.account_ids, ("HUB", "P1", "P2", "P3", "P4"))
+        self.assertEqual(case.account_ids.count("HUB"), 1)
+        self.assertIn("5 accounts paid HUB (HUB)", case.why)
+
+        on_the_line = _bundle(
+            accounts,
+            outside + [_payment("T-SELF", "HUB", "HUB", 10000, "2026-03-03T10:05:00")],
+            source_name="self-on-the-line",
+        )
+        self.assertEqual(graph_cases(on_the_line), ())
+
+        late = _bundle(
+            accounts,
+            outside + [_payment("T-SELF", "HUB", "HUB", 8000, "2026-03-06T10:00:01")],
+            source_name="self-after-the-window",
+        )
+        self.assertEqual(graph_cases(late), ())
 
     def test_cycle_cutoffs(self) -> None:
         closed = graph_cases(
