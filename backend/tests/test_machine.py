@@ -185,6 +185,15 @@ class EffectsTest(unittest.TestCase):
             apply_patch(blocked, {"risk.score_delta": 1})
         self.assertEqual(json.dumps(blocked), before)
 
+    def test_numeric_string_score_delta_is_refused(self) -> None:
+        twin = {"risk": {"score": 20, "flags": ["R1_BLOCK"]}}
+        for value in ("10", None):
+            with self.subTest(value=value):
+                before = json.dumps(twin)
+                with self.assertRaisesRegex(ScriptError, "must be a finite number"):
+                    apply_patch(twin, {"risk.score_delta": value})
+                self.assertEqual(json.dumps(twin), before)
+
 
 class DeepfakeTest(unittest.TestCase):
     def test_eight_endings(self) -> None:

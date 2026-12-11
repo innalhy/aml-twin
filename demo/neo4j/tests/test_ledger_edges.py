@@ -443,6 +443,128 @@ class DetectorBoundaryTest(unittest.TestCase):
 
         self.assertEqual(graph_cases(self._smurf(5, 6000, hub_kind="wallet")), ())
 
+    def test_trade_stays_eligible_and_a_merchant_payer_still_counts(self) -> None:
+        payers = [_account(f"P{index}") for index in range(1, 5)]
+        payers.append(_account("P5", segment="merchant"))
+        payers.append(_account("HUB"))
+        payments = [
+            _payment(f"T{index}", f"P{index}", "HUB", 6000, f"2026-03-03T10:0{index}:00")
+            for index in range(1, 6)
+        ]
+        merchant_payer = graph_cases(_bundle(payers, payments, source_name="merchant-payer"))
+        self.assertEqual(len(merchant_payer), 1)
+        self.assertEqual(merchant_payer[0].amount_hkd, 30000)
+        self.assertEqual(merchant_payer[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+        self.assertIn("P5", merchant_payer[0].account_ids)
+
+        trade_hub = graph_cases(self._smurf(5, 6000, hub_segment="trade"))
+        self.assertEqual(len(trade_hub), 1)
+        self.assertEqual(trade_hub[0].case_id, "G-SMURF-HUB")
+        self.assertEqual(trade_hub[0].amount_hkd, 30000)
+        self.assertEqual(trade_hub[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+
+        padded = [_account(f"P{index}") for index in range(1, 6)]
+        padded.append(_account("HUB", segment=" trade "))
+        padded_rows = [
+            _payment(f"T{index}", f"P{index}", "HUB", 6000, f"2026-03-03T10:0{index}:00")
+            for index in range(1, 6)
+        ]
+        padded_trade = graph_cases(_bundle(padded, padded_rows, source_name="padded-trade"))
+        self.assertEqual(len(padded_trade), 1)
+        self.assertEqual(padded_trade[0].case_id, "G-SMURF-HUB")
+
+        trade_middle = graph_cases(self._mule(pt_segment="trade"))
+        self.assertEqual(len(trade_middle), 1)
+        self.assertEqual(set(trade_middle[0].account_ids), {"SRC", "PT", "MIX"})
+        self.assertEqual(set(trade_middle[0].txn_ids), {"T-IN", "T-OUT"})
+        self.assertEqual(trade_middle[0].amount_hkd, 35000)
+
+    def test_two_shared_devices_are_listed_in_order(self) -> None:
+        found = graph_cases(
+            self._smurf(
+                5,
+                6000,
+                devices={"P1": "DEV-B", "P2": "DEV-B", "P3": "DEV-A", "P4": "DEV-A", "P5": "DEV-A"},
+                device_accounts=("DEV-B", "DEV-A"),
+            )
+        )
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].context_ids, ("DEV-A", "DEV-B"))
+        self.assertIn("The payment pattern is enough for this case.", found[0].why)
+        self.assertNotIn("share device", found[0].why)
+
+    def test_mixed_offsets_use_the_absolute_smurf_window(self) -> None:
+        exact = (
+            "2026-03-03T10:00:00+00:00",
+            "2026-03-05T02:00:00+08:00",
+            "2026-03-04T10:00:00+00:00",
+            "2026-03-05T10:00:00Z",
+            "2026-03-06T18:00:00+08:00",
+        )
+        kept = graph_cases(self._smurf(5, 6000, times=exact))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].amount_hkd, 30000)
+        self.assertEqual(kept[0].txn_ids, ("T1", "T3", "T2", "T4", "T5"))
+
+        # The last stamp is 72 hours and one second after the first in absolute time.
+        # Read as wall-clock text, the same pair is only 64 hours apart.
+        one_second_over = (
+            "2026-03-03T18:00:00+08:00",
+            "2026-03-04T18:00:00+08:00",
+            "2026-03-05T18:00:00+08:00",
+            "2026-03-06T02:00:00+08:00",
+            "2026-03-06T10:00:01+00:00",
+        )
+        self.assertEqual(graph_cases(self._smurf(5, 6000, times=one_second_over)), ())
+
+    def test_same_second_outbound_still_passes_through(self) -> None:
+        kept = graph_cases(self._mule(outbound_at="2026-03-03T10:00:00"))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(set(kept[0].account_ids), {"SRC", "PT", "MIX"})
+        self.assertEqual(set(kept[0].txn_ids), {"T-IN", "T-OUT"})
+        self.assertEqual(kept[0].amount_hkd, 35000)
+
+        early = graph_cases(self._mule(outbound_at="2026-03-03T09:59:59"))
+        self.assertEqual(len(early), 1)
+        self.assertEqual(early[0].txn_ids, ("T-OUT",))
+        self.assertNotIn("SRC", early[0].account_ids)
+        self.assertEqual(early[0].amount_hkd, 15000)
+
+    def test_control_link_matches_the_exact_word(self) -> None:
+        accounts = [
+            _account("SRC"),
+            _account("PT"),
+            _account("MIX", kind="wallet", segment="wallet"),
+            _account("ADA", kind="person", segment="person"),
+            _account("BOSS", kind="person", segment="person"),
+        ]
+        payments = [
+            _payment("T-IN", "SRC", "PT", 20000, "2026-03-03T10:00:00"),
+            _payment("T-OUT", "PT", "MIX", 15000, "2026-03-04T22:00:00"),
+        ]
+        relationships = pd.DataFrame(
+            [
+                {"from_id": "ADA", "to_id": "PT", "rel_type": "controls", "note": ""},
+                {"from_id": "BOSS", "to_id": "PT", "rel_type": " CONTROLS ", "note": ""},
+                {"from_id": "BOSS", "to_id": "PT", "rel_type": "CONTROLS", "note": "again"},
+            ],
+            columns=RELATIONSHIP_COLUMNS,
+        )
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        cases = graph_cases(
+            _bundle(
+                accounts,
+                payments,
+                relationships=relationships,
+                wallets=wallets,
+                source_name="control-word",
+            )
+        )
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].context_ids, ("BOSS",))
+        self.assertIn("from BOSS (BOSS)", cases[0].why)
+        self.assertNotIn("ADA", cases[0].why)
+
     def test_cycle_cutoffs(self) -> None:
         closed = graph_cases(
             self._cycle(

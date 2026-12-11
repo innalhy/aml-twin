@@ -348,6 +348,61 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(evidence["override_count"], 0)
         self.assertEqual(evidence["event_count"], len(evidence["event_types"]))
 
+    def test_closed_session_without_a_disposition_stays_ungraded(self) -> None:
+        script = {
+            "case_id": "missing-disposition",
+            "title": "Missing disposition",
+            "start_node_id": "n_out",
+            "initial_twin_state": {"disposition": None, "risk": {"score": 0, "flags": []}},
+            "teaching": {
+                "acceptable_dispositions": ["held"],
+                "poor_dispositions": ["missed"],
+                "incomplete_dispositions": ["str_drafted"],
+            },
+            "nodes": [
+                {
+                    "id": "n_out",
+                    "type": "outcome",
+                    "title": "Done",
+                    "prompt": "",
+                }
+            ],
+        }
+        with patch("app.sessions.get_script", return_value=script):
+            opened = self.client.post("/sessions", json={"case_id": "missing-disposition"})
+            self.assertEqual(opened.status_code, 201, opened.text)
+            body = opened.json()
+            session_id = body["session_id"]
+            self.assertEqual(body["status"], "closed")
+            self.assertIsNone(body["twin"]["disposition"])
+            self.assertIsNone(body["teaching"]["disposition"])
+            self.assertEqual(body["teaching"]["bucket"], "open")
+            self.assertFalse(body["teaching"]["poor_path"])
+            self.assertFalse(body["teaching"]["incomplete"])
+            self.assertIsNone(body["teaching"]["rule_follow"])
+            closed = body["events"][-1]
+            self.assertEqual(closed["type"], "session_closed")
+            self.assertEqual(closed["payload"]["bucket"], "open")
+            self.assertIsNone(closed["payload"]["rule_follow"])
+
+            listed = self.client.get("/sessions").json()["sessions"]
+            self.assertEqual(listed[0]["session_id"], session_id)
+            self.assertEqual(listed[0]["status"], "closed")
+            self.assertIsNone(listed[0]["disposition"])
+            self.assertEqual(listed[0]["bucket"], "open")
+            self.assertFalse(listed[0]["poor_path"])
+            self.assertFalse(listed[0]["incomplete"])
+            self.assertIsNone(listed[0]["rule_follow"])
+
+            evidence = self.client.get(f"/sessions/{session_id}/evidence")
+            self.assertEqual(evidence.status_code, 200, evidence.text)
+            card = evidence.json()
+            self.assertEqual(card["status"], "closed")
+            self.assertIsNone(card["disposition"])
+            self.assertEqual(card["bucket"], "open")
+            self.assertFalse(card["poor_path"])
+            self.assertIsNone(card["rule_follow"])
+
     def test_evidence_counts_one_override_on_the_deepfake_path(self) -> None:
         opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         session_id = opened["session_id"]
