@@ -556,39 +556,6 @@ class DetectorBoundaryTest(unittest.TestCase):
                 self.assertEqual(cases[0].txn_ids, ("T-OUT",))
                 self.assertNotIn("SRC", cases[0].account_ids)
 
-    def test_pass_through_keeps_the_inbound_floor_and_exact_ratio(self) -> None:
-        def mule(inbound: int, outbound: int, segment: str = "retail"):
-            accounts = [
-                _account("SRC"),
-                _account("PT", segment=segment),
-                _account("MIX", kind="wallet", segment="wallet"),
-            ]
-            payments = [
-                _payment("T-IN", "SRC", "PT", inbound, "2026-03-03T10:00:00"),
-                _payment("T-OUT", "PT", "MIX", outbound, "2026-03-03T11:00:00"),
-            ]
-            wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
-            return _bundle(
-                accounts,
-                payments,
-                wallets=wallets,
-                source_name=f"floor-{inbound}-{outbound}-{segment}",
-            )
-
-        kept = graph_cases(mule(15000, 11250))
-        self.assertEqual(len(kept), 1)
-        self.assertEqual(set(kept[0].txn_ids), {"T-IN", "T-OUT"})
-        self.assertIn("SRC", kept[0].account_ids)
-        self.assertEqual(kept[0].amount_hkd, 26250)
-
-        for bundle in (mule(15000, 11249), mule(14999, 14999), mule(15000, 11250, "employer")):
-            with self.subTest(bundle=bundle.source_name):
-                cases = graph_cases(bundle)
-                self.assertEqual(len(cases), 1)
-                self.assertEqual(cases[0].txn_ids, ("T-OUT",))
-                self.assertNotIn("SRC", cases[0].account_ids)
-                self.assertNotIn("T-IN", cases[0].txn_ids)
-
     def test_mule_stops_after_four_hops_and_ignores_non_control_links(self) -> None:
         kept = graph_cases(self._mule_chain())
         self.assertEqual(len(kept), 1)

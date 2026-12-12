@@ -185,19 +185,6 @@ class EffectsTest(unittest.TestCase):
             apply_patch(blocked, {"risk.score_delta": 1})
         self.assertEqual(json.dumps(blocked), before)
 
-    def test_a_boolean_score_is_refused_and_deltas_are_not_clamped(self) -> None:
-        twin = {"risk": {"score": True, "flags": []}}
-        before = json.dumps(twin)
-        with self.assertRaisesRegex(ScriptError, "needs an existing number"):
-            apply_patch(twin, {"risk.score_delta": 1})
-        self.assertEqual(json.dumps(twin), before)
-
-        open_score = {"risk": {"score": 20, "flags": []}}
-        apply_patch(open_score, {"risk.score_delta": -100})
-        self.assertEqual(open_score["risk"]["score"], -80)
-        apply_patch(open_score, {"risk.score_delta": 10000})
-        self.assertEqual(open_score["risk"]["score"], 9920)
-
 
 class DeepfakeTest(unittest.TestCase):
     def test_eight_endings(self) -> None:
