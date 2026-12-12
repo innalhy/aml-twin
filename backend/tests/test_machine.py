@@ -185,6 +185,19 @@ class EffectsTest(unittest.TestCase):
             apply_patch(blocked, {"risk.score_delta": 1})
         self.assertEqual(json.dumps(blocked), before)
 
+    def test_a_boolean_score_is_refused_and_deltas_are_not_clamped(self) -> None:
+        twin = {"risk": {"score": True, "flags": []}}
+        before = json.dumps(twin)
+        with self.assertRaisesRegex(ScriptError, "needs an existing number"):
+            apply_patch(twin, {"risk.score_delta": 1})
+        self.assertEqual(json.dumps(twin), before)
+
+        open_score = {"risk": {"score": 20, "flags": []}}
+        apply_patch(open_score, {"risk.score_delta": -100})
+        self.assertEqual(open_score["risk"]["score"], -80)
+        apply_patch(open_score, {"risk.score_delta": 10000})
+        self.assertEqual(open_score["risk"]["score"], 9920)
+
 
 class DeepfakeTest(unittest.TestCase):
     def test_eight_endings(self) -> None:
@@ -333,6 +346,55 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertTrue(overlap["poor_path"])
         self.assertTrue(overlap["incomplete"])
         self.assertFalse(overlap["rule_follow"])
+
+    def test_a_decision_patch_is_applied_once_before_the_choice(self) -> None:
+        script = _script(
+            "n_decide",
+            [
+                {
+                    "id": "n_decide",
+                    "type": "decision",
+                    "twin_patch": {
+                        "risk.score_delta": 10,
+                        "risk.flags_add": ["FROM_NODE"],
+                    },
+                    "choices": [
+                        {
+                            "id": "hold",
+                            "label": "Hold",
+                            "effects": {
+                                "risk.score_delta": -100,
+                                "risk.flags_add": ["FROM_NODE", "FROM_CHOICE"],
+                            },
+                            "next": "n_out",
+                        }
+                    ],
+                },
+                {
+                    "id": "n_out",
+                    "type": "outcome",
+                    "twin_patch": {"disposition": "held"},
+                },
+            ],
+        )
+        script["initial_twin_state"] = {
+            "disposition": None,
+            "risk": {"score": 20, "flags": []},
+        }
+
+        state = start_session(script)
+        self.assertEqual(state["status"], "open")
+        self.assertEqual(state["node_id"], "n_decide")
+        self.assertIsNone(state["twin"]["disposition"])
+        self.assertEqual(state["twin"]["risk"]["score"], 30)
+        self.assertEqual(state["twin"]["risk"]["flags"], ["FROM_NODE"])
+
+        submit_choice(state, script, "hold")
+        self.assertEqual(state["status"], "closed")
+        self.assertEqual(state["node_id"], "n_out")
+        self.assertEqual(state["twin"]["disposition"], "held")
+        self.assertEqual(state["twin"]["risk"]["score"], -70)
+        self.assertEqual(state["twin"]["risk"]["flags"], ["FROM_NODE", "FROM_CHOICE"])
 
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
