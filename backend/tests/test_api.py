@@ -298,6 +298,39 @@ class ApiTest(unittest.TestCase):
         missing = "data/media/no-such-clip.bin"
         self.assertEqual(_media(missing), {"media_ref": missing, "media_missing": True})
 
+    def test_a_symlink_cannot_point_media_outside_the_repo(self) -> None:
+        media = ROOT / "data" / "media"
+        media.mkdir(parents=True, exist_ok=True)
+        outside = media / "coverage-outside-link"
+        inside = media / "coverage-readme-link"
+        outside.unlink(missing_ok=True)
+        inside.unlink(missing_ok=True)
+        outside.symlink_to("/etc/hostname")
+        inside.symlink_to(ROOT / "README.md")
+        try:
+            outside_ref = "data/media/coverage-outside-link"
+            inside_ref = "data/media/coverage-readme-link"
+            self.assertTrue(Path("/etc/hostname").is_file())
+            self.assertEqual(_media(outside_ref), {"media_ref": outside_ref, "media_missing": True})
+            self.assertEqual(_media(inside_ref), {"media_ref": inside_ref, "media_missing": False})
+        finally:
+            outside.unlink(missing_ok=True)
+            inside.unlink(missing_ok=True)
+
+    def test_a_missing_case_does_not_invent_a_teaching_mark(self) -> None:
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        session_id = opened["session_id"]
+        before = self._stored(session_id)
+        quiet = TestClient(app, raise_server_exceptions=False)
+        with patch("app.sessions.get_script", return_value=None):
+            detail = quiet.get(f"/sessions/{session_id}")
+            listed = quiet.get("/sessions")
+            card = quiet.get(f"/sessions/{session_id}/evidence")
+        for response in (detail, listed, card):
+            self.assertGreaterEqual(response.status_code, 500, response.text)
+            self.assertNotIn("rule_follow", response.text)
+        self.assertEqual(self._stored(session_id), before)
+
     def test_missing_session_and_blank_ids_are_refused(self) -> None:
         self.assertEqual(self.client.get("/sessions/does-not-exist").status_code, 404)
         self.assertEqual(self.client.get("/sessions/does-not-exist/evidence").status_code, 404)
