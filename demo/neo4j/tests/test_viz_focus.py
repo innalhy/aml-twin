@@ -92,6 +92,11 @@ class VizFocusTest(unittest.TestCase):
             _visible_ids(bundle, (smurf, mule), story, None),
             {"HUB", "P1", "DEV", "MIX", "CTRL", "BYSTANDER"},
         )
+        self.assertEqual(
+            _visible_ids(bundle, (smurf, mule), story, "all"),
+            {"HUB", "P1", "DEV", "MIX", "CTRL", "BYSTANDER"},
+        )
+        self.assertEqual(_visible_ids(bundle, (smurf, mule), story, "circular_flow"), set())
 
     def test_remote_bootstrap_tags_are_removed_and_inline_script_stays(self) -> None:
         html = (
