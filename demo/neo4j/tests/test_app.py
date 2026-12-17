@@ -14,6 +14,33 @@ import app
 from twinaml_sandbox.graph_story import graph_cases
 from twinaml_sandbox.ledger import ACCOUNT_COLUMNS, TRANSACTION_COLUMNS
 from twinaml_sandbox.load import assemble, empty_relationships, empty_wallets, load_bundled
+import os
+
+_NEO4J_ENV = (
+    "NEO4J_URI",
+    "NEO4J_USERNAME",
+    "NEO4J_PASSWORD",
+    "NEO4J_DATABASE",
+    "NEO4J_SANDBOX_CONFIRM",
+)
+_ACCOUNTS = """account_id,customer_id,name,segment,role,kind,opened_on,kyc_narrative,case_label,device_id,city
+ A ,A, Ada ,retail,retail,bank_account,2026-01-01,,,,
+ B ,B, Ben ,retail,retail,bank_account,2026-01-01,,,,
+"""
+_PAYMENT = """txn_id,booked_at,from_account,to_account,amount_hkd,channel,memo,planted_typology
+T1,2026-03-03T10:00:00, A , B , 20000 ,fps,rent,
+"""
+_DANGLING_PAYMENT = """txn_id,booked_at,from_account,to_account,amount_hkd,channel,memo,planted_typology
+T1,2026-03-03T10:00:00,A,MISSING,20000,fps,rent,
+"""
+_BROKEN_LINKS = """from_id,to_id,rel_type,note
+A,GHOST,CONTROLS,test
+"""
+_EMPTY_LINKS = """from_id,to_id,rel_type,note
+"""
+_EMPTY_WALLETS = """account_id,list_name,reason
+"""
+
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
 
@@ -39,6 +66,21 @@ class AppSmokeTest(unittest.TestCase):
         self.assertEqual(metrics["Before: rule alerts"], "16")
         self.assertEqual(metrics["After: rule alerts"], "30")
         self.assertEqual(metrics["Graph-linked cases"], "3")
+
+    def test_reset_returns_the_amount_line_to_the_baseline(self) -> None:
+        app = AppTest.from_file(str(APP), default_timeout=60)
+        app.run()
+        app.sidebar.slider[0].set_value(5_000).run()
+        metrics = {metric.label: metric.value for metric in app.metric}
+        self.assertEqual(metrics["After: rule alerts"], "30")
+
+        next(button for button in app.sidebar.button if button.label == "Reset line to 10,000").click().run()
+        self.assertEqual(list(app.exception), [])
+        metrics = {metric.label: metric.value for metric in app.metric}
+        self.assertEqual(metrics["Before: rule alerts"], "16")
+        self.assertEqual(metrics["After: rule alerts"], "16")
+        self.assertEqual(metrics["Graph-linked cases"], "3")
+        self.assertEqual(app.sidebar.slider[0].value, 10_000)
 
 
 def _account(account_id: str) -> dict[str, object]:
@@ -237,6 +279,16 @@ class ComparisonPaintTest(unittest.TestCase):
         self.assertIsNone(_row_color(frame, 2))
         self.assertEqual(_row_color(frame, 3), _AMBER)
 
+
+
+def _page_text(app: AppTest) -> str:
+    chunks: list[str] = []
+    for name in ("markdown", "text", "caption", "error", "info", "warning"):
+        for element in getattr(app, name):
+            value = getattr(element, "value", None)
+            if isinstance(value, str):
+                chunks.append(value)
+    return "\n".join(chunks)
 
 if __name__ == "__main__":
     unittest.main()
