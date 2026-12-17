@@ -466,6 +466,22 @@ class DetectorBoundaryTest(unittest.TestCase):
 
         self.assertEqual(graph_cases(self._smurf(5, 6000, hub_kind="wallet")), ())
 
+        wallet_payer = [
+            _account("P1", kind="wallet", segment="wallet"),
+            *[_account(f"P{index}") for index in range(2, 6)],
+            _account("HUB"),
+        ]
+        wallet_payments = [
+            _payment(f"T{index}", f"P{index}", "HUB", 6000, f"2026-03-03T10:{index:02d}:00")
+            for index in range(1, 6)
+        ]
+        counted = graph_cases(_bundle(wallet_payer, wallet_payments, source_name="wallet-payer"))
+        self.assertEqual(len(counted), 1)
+        self.assertEqual(counted[0].case_id, "G-SMURF-HUB")
+        self.assertEqual(counted[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+        self.assertEqual(counted[0].amount_hkd, 30000)
+        self.assertIn("P1", counted[0].account_ids)
+
     def test_a_slice_under_the_band_does_not_complete_a_smurf(self) -> None:
         def payments(last_amount: int):
             accounts = [_account(f"P{index}") for index in range(1, 6)]
@@ -940,6 +956,42 @@ class DetectorBoundaryTest(unittest.TestCase):
             wallets=wallets,
             source_name="chain-open",
         )
+
+    def test_outbound_before_the_first_inbound_still_counts_toward_the_ratio(self) -> None:
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        accounts = [
+            _account("SRC"),
+            _account("PT"),
+            _account("OTHER"),
+            _account("MIX", kind="wallet", segment="wallet"),
+        ]
+        # 10,000 left before any money arrived. 5,000 left two hours later.
+        # Together that is exactly 75 percent of the 20,000 inbound, and the
+        # later hop is inside the 36-hour window. The early hop is not on the
+        # path to the mixer, so it qualifies the account without being listed.
+        early = [
+            _payment("T-EARLY", "PT", "OTHER", 10000, "2026-03-03T08:00:00"),
+            _payment("T-IN", "SRC", "PT", 20000, "2026-03-03T10:00:00"),
+            _payment("T-MIX", "PT", "MIX", 5000, "2026-03-03T12:00:00"),
+        ]
+        kept = graph_cases(_bundle(accounts, early, wallets=wallets, source_name="early-outbound"))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(set(kept[0].account_ids), {"SRC", "PT", "MIX"})
+        self.assertEqual(set(kept[0].txn_ids), {"T-IN", "T-MIX"})
+        self.assertNotIn("T-EARLY", kept[0].txn_ids)
+        self.assertNotIn("OTHER", kept[0].account_ids)
+        self.assertEqual(kept[0].amount_hkd, 25000)
+
+        short = [
+            _payment("T-IN", "SRC", "PT", 20000, "2026-03-03T10:00:00"),
+            _payment("T-MIX", "PT", "MIX", 5000, "2026-03-03T12:00:00"),
+        ]
+        dropped = graph_cases(_bundle(accounts, short, wallets=wallets, source_name="ratio-short"))
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual(set(dropped[0].account_ids), {"PT", "MIX"})
+        self.assertEqual(dropped[0].txn_ids, ("T-MIX",))
+        self.assertEqual(dropped[0].amount_hkd, 5000)
+        self.assertNotIn("SRC", dropped[0].account_ids)
 
 
 class ReportColumnTest(unittest.TestCase):

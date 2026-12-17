@@ -185,6 +185,14 @@ class EffectsTest(unittest.TestCase):
             apply_patch(blocked, {"risk.score_delta": 1})
         self.assertEqual(json.dumps(blocked), before)
 
+        boolean_score = {"risk": {"score": True, "flags": ["R1_BLOCK"]}}
+        before_bool = json.dumps(boolean_score)
+        with self.assertRaisesRegex(ScriptError, "needs an existing number"):
+            apply_patch(boolean_score, {"risk.score_delta": 1})
+        self.assertEqual(json.dumps(boolean_score), before_bool)
+        self.assertIs(boolean_score["risk"]["score"], True)
+        self.assertEqual(boolean_score["risk"]["flags"], ["R1_BLOCK"])
+
     def test_later_replace_wins_and_null_clears_a_leaf(self) -> None:
         wiped = {"risk": {"score": 10, "flags": ["KEEP"]}}
         added = apply_patch(
@@ -596,6 +604,43 @@ class MachineEdgeTest(unittest.TestCase):
         types = [event["type"] for event in filed["events"]]
         self.assertLess(types.index("rule_flagged"), types.index("decision_made"))
         self.assertLess(types.index("decision_made"), types.index("session_closed"))
+
+    def test_passed_scenes_are_only_the_latest_walk(self) -> None:
+        script = _script(
+            "n_open",
+            [
+                {"id": "n_open", "type": "scene", "next": "n_gate"},
+                {
+                    "id": "n_gate",
+                    "type": "decision",
+                    "choices": [
+                        {"id": "retry", "label": "Retry", "next": "n_retry"},
+                        {"id": "stop", "label": "Stop", "next": "n_out"},
+                    ],
+                },
+                {"id": "n_retry", "type": "scene", "next": "n_again"},
+                {
+                    "id": "n_again",
+                    "type": "decision",
+                    "choices": [{"id": "stop", "label": "Stop", "next": "n_out"}],
+                },
+                {"id": "n_out", "type": "outcome"},
+            ],
+        )
+        opened = start_session(script)
+        self.assertEqual(opened["node_id"], "n_gate")
+        self.assertEqual(opened["passed_scenes"], ["n_open"])
+
+        stopped = play(script, ["stop"])
+        self.assertEqual(stopped["status"], "closed")
+        self.assertEqual(stopped["node_id"], "n_out")
+        self.assertEqual(stopped["passed_scenes"], [])
+
+        retried = play(script, ["retry"])
+        self.assertEqual(retried["status"], "open")
+        self.assertEqual(retried["node_id"], "n_again")
+        self.assertEqual(retried["passed_scenes"], ["n_retry"])
+        self.assertNotIn("n_open", retried["passed_scenes"])
 
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
