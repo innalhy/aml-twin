@@ -692,6 +692,53 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertEqual(retried["passed_scenes"], ["n_retry"])
         self.assertNotIn("n_open", retried["passed_scenes"])
 
+    def test_a_choice_without_effects_still_reaches_the_outcome(self) -> None:
+        script = _script(
+            "n_decide",
+            [
+                {
+                    "id": "n_decide",
+                    "type": "decision",
+                    "choices": [
+                        {"id": "hold", "label": "Hold", "next": "n_scene"},
+                        {"id": "skip", "label": "Skip", "next": "n_out", "effects": None},
+                    ],
+                },
+                {
+                    "id": "n_scene",
+                    "type": "scene",
+                    "next": "n_out",
+                    "twin_patch": {"phase": "reviewed"},
+                },
+                {
+                    "id": "n_out",
+                    "type": "outcome",
+                    "twin_patch": {"disposition": "held"},
+                },
+            ],
+        )
+        held = start_session(script)
+        self.assertEqual(held["node_id"], "n_decide")
+        self.assertEqual(held["twin"], {"disposition": None})
+        submit_choice(held, script, "hold")
+        self.assertEqual(held["status"], "closed")
+        self.assertEqual(held["node_id"], "n_out")
+        self.assertEqual(held["twin"], {"disposition": "held", "phase": "reviewed"})
+        self.assertEqual(held["passed_scenes"], ["n_scene"])
+        made = [event for event in held["events"] if event["type"] == "decision_made"]
+        self.assertEqual(
+            [(event["choice_id"], event["payload"]) for event in made],
+            [("hold", {"label": "Hold"})],
+        )
+
+        skipped = start_session(script)
+        submit_choice(skipped, script, "skip")
+        self.assertEqual(skipped["status"], "closed")
+        self.assertEqual(skipped["node_id"], "n_out")
+        self.assertEqual(skipped["twin"], {"disposition": "held"})
+        self.assertEqual(skipped["passed_scenes"], [])
+        self.assertIsNone(script["nodes"][0]["choices"][1]["effects"])
+
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
     return {

@@ -112,6 +112,11 @@ class VizFocusTest(unittest.TestCase):
             _visible_ids(bundle, (smurf, mule), story, None),
             {"HUB", "P1", "DEV", "MIX", "CTRL", "BYSTANDER"},
         )
+        self.assertEqual(
+            _visible_ids(bundle, (smurf, mule), story, "all"),
+            {"HUB", "P1", "DEV", "MIX", "CTRL", "BYSTANDER"},
+        )
+        self.assertEqual(_visible_ids(bundle, (smurf, mule), story, "circular_flow"), set())
 
     def test_focus_color_follows_the_winning_story(self) -> None:
         smurf = _case("G-SMURF-HUB", "smurfing", ("HUB", "P1"), ("DEV",))

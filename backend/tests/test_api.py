@@ -239,6 +239,38 @@ class ApiTest(unittest.TestCase):
         self.assertIn("clear_alert", choice_ids)
         self.assertNotIn("effects", body["node"]["choices"][0])
 
+    def test_player_view_hides_the_next_node_and_the_patch(self) -> None:
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"})
+        self.assertEqual(opened.status_code, 201, opened.text)
+        body = opened.json()
+        node = body["node"]
+        self.assertEqual(node["id"], "n_kyc_review")
+        self.assertNotIn("twin_patch", node)
+        self.assertNotIn("next", node)
+        self.assertEqual(
+            [choice["id"] for choice in node["choices"]],
+            ["pass_video", "redo_liveness", "reject_onboarding"],
+        )
+        for choice in node["choices"]:
+            self.assertEqual(set(choice), {"id", "label", "rationale"})
+            self.assertTrue(choice["rationale"])
+        self.assertEqual([scene["id"] for scene in body["passed_scenes"]], ["n_intake"])
+        for scene in body["passed_scenes"]:
+            self.assertNotIn("twin_patch", scene)
+            self.assertNotIn("next", scene)
+            self.assertNotIn("choices", scene)
+
+        closed = self.client.post(
+            f"/sessions/{body['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(closed.status_code, 200, closed.text)
+        outcome = closed.json()["node"]
+        self.assertEqual(outcome["id"], "n_outcome_reject")
+        self.assertIs(outcome["terminal"], True)
+        self.assertNotIn("twin_patch", outcome)
+        self.assertNotIn("disposition", outcome)
+
     def test_player_view_is_a_copy_of_the_stored_row(self) -> None:
         opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         from app.sessions import fetch

@@ -472,6 +472,36 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(earlier[0].amount_hkd, 30000)
         self.assertEqual(earlier[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
 
+    def test_two_hubs_stay_separate_and_a_repeated_slice_counts(self) -> None:
+        accounts = [_account(f"A{index}") for index in range(1, 6)]
+        accounts.extend(_account(f"B{index}") for index in range(1, 6))
+        accounts.extend((_account("HA"), _account("HB")))
+        payments = []
+        for index in range(1, 6):
+            payments.append(_payment(f"TA{index}", f"A{index}", "HA", 6000, f"2026-03-03T10:{index:02d}:00"))
+            payments.append(_payment(f"TB{index}", f"B{index}", "HB", 7000, f"2026-03-03T11:{index:02d}:00"))
+        cases = graph_cases(_bundle(accounts, payments, source_name="two-hubs"))
+        self.assertEqual([case.case_id for case in cases], ["G-SMURF-HA", "G-SMURF-HB"])
+        by_id = {case.case_id: case for case in cases}
+        self.assertEqual(by_id["G-SMURF-HA"].account_ids, ("HA", "A1", "A2", "A3", "A4", "A5"))
+        self.assertEqual(by_id["G-SMURF-HA"].txn_ids, ("TA1", "TA2", "TA3", "TA4", "TA5"))
+        self.assertEqual(by_id["G-SMURF-HA"].amount_hkd, 30000)
+        self.assertEqual(by_id["G-SMURF-HB"].account_ids, ("HB", "B1", "B2", "B3", "B4", "B5"))
+        self.assertEqual(by_id["G-SMURF-HB"].txn_ids, ("TB1", "TB2", "TB3", "TB4", "TB5"))
+        self.assertEqual(by_id["G-SMURF-HB"].amount_hkd, 35000)
+
+        repeated = self._smurf_payments(
+            [(f"P{index}", 5000) for index in range(1, 6)] + [("P1", 5000)],
+            start="2026-03-03T10:00:00",
+        )
+        hit = graph_cases(repeated)
+        self.assertEqual(len(hit), 1)
+        self.assertEqual(hit[0].case_id, "G-SMURF-HUB")
+        self.assertEqual(hit[0].amount_hkd, 30000)
+        self.assertEqual(hit[0].txn_ids, ("T1", "T2", "T3", "T4", "T5", "T6"))
+        self.assertEqual(hit[0].account_ids, ("HUB", "P1", "P2", "P3", "P4", "P5"))
+        self.assertIn("5 accounts paid", hit[0].why)
+
     def test_shared_device_is_claimed_only_when_every_payer_uses_it(self) -> None:
         shared = graph_cases(
             self._smurf(
