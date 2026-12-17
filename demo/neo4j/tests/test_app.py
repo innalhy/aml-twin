@@ -4,10 +4,21 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import pandas as pd
 from streamlit.testing.v1 import AppTest
 
+import app
+from twinaml_sandbox.graph_story import graph_cases
+from twinaml_sandbox.ledger import ACCOUNT_COLUMNS, TRANSACTION_COLUMNS
+from twinaml_sandbox.load import assemble, empty_relationships, empty_wallets, load_bundled
+
 APP = Path(__file__).resolve().parents[1] / "app.py"
+
+_AMBER = "#FEF3C7"
+_INDIGO = "#E0E7FF"
 
 
 class AppSmokeTest(unittest.TestCase):
@@ -28,6 +39,203 @@ class AppSmokeTest(unittest.TestCase):
         self.assertEqual(metrics["Before: rule alerts"], "16")
         self.assertEqual(metrics["After: rule alerts"], "30")
         self.assertEqual(metrics["Graph-linked cases"], "3")
+
+
+def _account(account_id: str) -> dict[str, object]:
+    return {
+        "account_id": account_id,
+        "customer_id": account_id,
+        "name": account_id,
+        "segment": "retail",
+        "role": "retail",
+        "kind": "bank_account",
+        "opened_on": "2026-01-01",
+        "kyc_narrative": "",
+        "case_label": "",
+        "device_id": "",
+        "city": "",
+    }
+
+
+def _payment(
+    txn_id: str,
+    source: str,
+    target: str,
+    amount: int,
+    booked_at: str,
+    planted: str,
+) -> dict[str, object]:
+    return {
+        "txn_id": txn_id,
+        "booked_at": booked_at,
+        "from_account": source,
+        "to_account": target,
+        "amount_hkd": amount,
+        "channel": "fps",
+        "memo": "",
+        "planted_typology": planted,
+    }
+
+
+def _bundle(accounts: list[str], payments: list[dict[str, object]]):
+    return assemble(
+        accounts=pd.DataFrame([_account(account_id) for account_id in accounts], columns=ACCOUNT_COLUMNS),
+        transactions=pd.DataFrame(payments, columns=TRANSACTION_COLUMNS),
+        relationships=empty_relationships(),
+        wallets=empty_wallets(),
+        source_name="answer-key",
+    )
+
+
+def _answer_key(bundle, cases) -> tuple[pd.DataFrame, str]:
+    captured: dict[str, object] = {}
+
+    def take_frame(frame: pd.DataFrame, **_kwargs: object) -> None:
+        captured["frame"] = frame
+
+    def take_write(*args: object, **_kwargs: object) -> None:
+        if args:
+            captured["summary"] = args[0]
+
+    report = SimpleNamespace(graph_cases=cases)
+    with (
+        patch.object(app.st, "subheader"),
+        patch.object(app.st, "write", side_effect=take_write),
+        patch.object(app.st, "dataframe", side_effect=take_frame),
+    ):
+        app._facilitator(bundle, report)
+    frame = captured["frame"]
+    summary = captured["summary"]
+    assert isinstance(frame, pd.DataFrame)
+    assert isinstance(summary, str)
+    return frame, summary
+
+
+def _row_color(frame: pd.DataFrame, row: int) -> str | None:
+    styled = app._paint(frame)
+    styled._compute()
+    found: set[str] = set()
+    for (index, _column), props in styled.ctx.items():
+        if index != row:
+            continue
+        for prop, value in props:
+            if prop == "background-color":
+                found.add(value)
+    if not found:
+        return None
+    if len(found) != 1:
+        raise AssertionError(found)
+    return next(iter(found))
+
+
+class AnswerKeyTest(unittest.TestCase):
+    def test_bundled_week_answer_key_matches_every_planted_story(self) -> None:
+        bundle = load_bundled()
+        frame, summary = _answer_key(bundle, graph_cases(bundle))
+        self.assertEqual(len(frame), 37)
+        self.assertTrue((frame["match"] == "yes").all())
+        self.assertIn("disagree: 0.", summary)
+        expected = {
+            "smurfing": "smurfing",
+            "circular": "circular_flow",
+            "mule_in": "mule_to_mixer",
+            "mule_hop": "mule_to_mixer",
+            "deepfake_in": "mule_to_mixer",
+            "deepfake_out": "mule_to_mixer",
+        }
+        for planted, story in expected.items():
+            rows = frame.loc[frame["planted_typology"] == planted]
+            self.assertFalse(rows.empty, planted)
+            self.assertTrue((rows["expected_story"] == story).all(), planted)
+            self.assertTrue((rows["detected_story"] == story).all(), planted)
+
+        payroll = frame.loc[frame["txn_id"] == "T-PAY-01"].iloc[0]
+        self.assertEqual(payroll["planted_typology"], "payroll")
+        self.assertEqual(payroll["expected_story"], "—")
+        self.assertEqual(payroll["detected_story"], "—")
+
+    def test_a_missed_loop_and_a_wrong_token_are_disagreements(self) -> None:
+        payments = [
+            _payment("T-AB", "A", "B", 5000, "2026-03-03T10:00:00", "circular"),
+            _payment("T-BC", "B", "C", 5000, "2026-03-03T11:00:00", "circular"),
+            _payment("T-CA", "C", "A", 5000, "2026-03-03T12:00:00", "payroll"),
+            _payment("T-MISS", "D", "E", 8000, "2026-03-03T13:00:00", "circular"),
+            _payment("T-PAY", "D", "E", 1000, "2026-03-03T14:00:00", "payroll"),
+        ]
+        bundle = _bundle(["A", "B", "C", "D", "E"], payments)
+        frame, summary = _answer_key(bundle, graph_cases(bundle))
+        key = frame.set_index("txn_id")
+
+        self.assertEqual(key.loc["T-AB", "expected_story"], "circular_flow")
+        self.assertEqual(key.loc["T-AB", "detected_story"], "circular_flow")
+        self.assertEqual(key.loc["T-AB", "match"], "yes")
+        self.assertEqual(key.loc["T-BC", "match"], "yes")
+
+        self.assertEqual(key.loc["T-CA", "expected_story"], "—")
+        self.assertEqual(key.loc["T-CA", "detected_story"], "circular_flow")
+        self.assertEqual(key.loc["T-CA", "match"], "no")
+
+        self.assertEqual(key.loc["T-MISS", "expected_story"], "circular_flow")
+        self.assertEqual(key.loc["T-MISS", "detected_story"], "—")
+        self.assertEqual(key.loc["T-MISS", "match"], "no")
+
+        self.assertEqual(key.loc["T-PAY", "expected_story"], "—")
+        self.assertEqual(key.loc["T-PAY", "detected_story"], "—")
+        self.assertEqual(key.loc["T-PAY", "match"], "yes")
+        self.assertIn("disagree: 2.", summary)
+
+
+class ExperimentThreadTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._saved = app.st.session_state
+        app.st.session_state = {}
+
+    def tearDown(self) -> None:
+        app.st.session_state = self._saved
+
+    def test_same_line_updates_the_last_step_and_the_thread_keeps_twelve(self) -> None:
+        app._remember(10_000, 16, 3)
+        app._remember(10_000, 30, 3)
+        thread = app.st.session_state["thread"]
+        self.assertEqual(len(thread), 1)
+        self.assertEqual(thread[0]["step"], 1)
+        self.assertEqual(thread[0]["amount_line_hkd"], 10_000)
+        self.assertEqual(thread[0]["rule_alerts"], 30)
+        self.assertEqual(thread[0]["graph_cases"], 3)
+
+        lines = list(range(9_500, 3_500, -500))
+        self.assertEqual(len(lines), 12)
+        for index, line in enumerate(lines):
+            app._remember(line, index, 3)
+        thread = app.st.session_state["thread"]
+        self.assertEqual(len(thread), 12)
+        self.assertEqual([row["amount_line_hkd"] for row in thread], lines)
+        self.assertEqual([row["step"] for row in thread], list(range(2, 14)))
+        self.assertNotIn(10_000, [row["amount_line_hkd"] for row in thread])
+
+        app._remember(lines[-1], 99, 1)
+        thread = app.st.session_state["thread"]
+        self.assertEqual(len(thread), 12)
+        self.assertEqual(thread[-1]["step"], 13)
+        self.assertEqual(thread[-1]["rule_alerts"], 99)
+        self.assertEqual(thread[-1]["graph_cases"], 1)
+        self.assertEqual(thread[0]["amount_line_hkd"], lines[0])
+
+
+class ComparisonPaintTest(unittest.TestCase):
+    def test_a_line_disagreement_stays_amber_even_inside_a_story(self) -> None:
+        frame = pd.DataFrame(
+            [
+                {"before_rule": "Yes", "after_rule": "No", "graph_story": "—"},
+                {"before_rule": "Yes", "after_rule": "Yes", "graph_story": "smurfing"},
+                {"before_rule": "No", "after_rule": "No", "graph_story": "—"},
+                {"before_rule": "No", "after_rule": "Yes", "graph_story": "circular_flow"},
+            ]
+        )
+        self.assertEqual(_row_color(frame, 0), _AMBER)
+        self.assertEqual(_row_color(frame, 1), _INDIGO)
+        self.assertIsNone(_row_color(frame, 2))
+        self.assertEqual(_row_color(frame, 3), _AMBER)
 
 
 if __name__ == "__main__":
