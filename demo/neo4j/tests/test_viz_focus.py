@@ -390,7 +390,6 @@ def _drawn_edges(html: str) -> list[dict[str, object]]:
     if match is None:
         raise AssertionError("network html did not include an edge dataset")
     return json.loads(match.group(1))
-    return _dataset(html, "edges")
 
 
 def _account(account_id: str) -> dict[str, str]:

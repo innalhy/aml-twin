@@ -1344,6 +1344,8 @@ class DetectorBoundaryTest(unittest.TestCase):
         wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
         with self.assertRaisesRegex(LedgerError, r"mule-path search stopped after \d+ paths"):
             graph_cases(_bundle(accounts, payments, wallets=wallets, source_name="dense-mule"))
+
+    def test_mule_search_stops_after_the_path_cap_on_a_wide_bipartite(self) -> None:
         width = int(_PATH_CAP**0.5) + 1
         a_ids = [f"A{index:03d}" for index in range(width)]
         b_ids = [f"B{index:03d}" for index in range(width)]
@@ -1765,7 +1767,7 @@ class DetectorBoundaryTest(unittest.TestCase):
 
         one_second_over = exact[:-1] + ("2026-03-06T10:00:01Z",)
         self.assertEqual(graph_cases(self._smurf(5, 6000, times=one_second_over)), ())
-    def test_mule_search_stops_after_the_path_cap__mix(self) -> None:
+    def test_mule_search_stops_after_the_path_cap_on_layered_paths(self) -> None:
         layer_b = [f"B{index}" for index in range(8)]
         layer_c = [f"C{index}" for index in range(8)]
         layer_d = [f"D{index}" for index in range(8)]

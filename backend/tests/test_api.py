@@ -752,6 +752,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(listed, [third, older])
         self.assertEqual(self.client.get(f"/sessions/{newer}").status_code, 404)
         self.assertEqual(self.client.get(f"/sessions/{older}").status_code, 200)
+
+    def test_cap_drops_a_newer_closed_session_before_an_older_open_one_inside_the_ttl(self) -> None:
+        use_store(store_path(), cap=2)
         older = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         newer = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         closed = self.client.post(
