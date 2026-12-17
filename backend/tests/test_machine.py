@@ -334,6 +334,62 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertTrue(overlap["incomplete"])
         self.assertFalse(overlap["rule_follow"])
 
+    def test_a_scene_patch_records_an_override_before_any_choice(self) -> None:
+        script = _script(
+            "n_scene",
+            [
+                {
+                    "id": "n_scene",
+                    "type": "scene",
+                    "next": "n_decide",
+                    "twin_patch": {
+                        "risk.flags_add": ["R1_OVERRIDDEN", "note_overridden", "NOT_OVERRIDDEN"],
+                    },
+                },
+                {
+                    "id": "n_decide",
+                    "type": "decision",
+                    "choices": [{"id": "review", "label": "Review", "next": "n_out"}],
+                },
+                {"id": "n_out", "type": "outcome"},
+            ],
+        )
+        script["initial_twin_state"] = {"disposition": None, "risk": {"score": 0, "flags": []}}
+        script["rules"] = [
+            {
+                "id": "R1",
+                "when": "x",
+                "then": "y",
+                "flags": ["R1_OVERRIDDEN", "note_overridden", "NOT_OVERRIDDEN"],
+            }
+        ]
+        state = start_session(script)
+        self.assertEqual(state["status"], "open")
+        self.assertEqual(state["node_id"], "n_decide")
+        flagged = [event for event in state["events"] if event["type"] == "rule_flagged"]
+        overrides = [event for event in state["events"] if event["type"] == "override"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0]["node_id"], "n_scene")
+        self.assertNotIn("choice_id", flagged[0])
+        self.assertEqual(
+            flagged[0]["payload"]["flags"],
+            ["R1_OVERRIDDEN", "note_overridden", "NOT_OVERRIDDEN"],
+        )
+        self.assertEqual(len(overrides), 1)
+        self.assertEqual(overrides[0]["node_id"], "n_scene")
+        self.assertNotIn("choice_id", overrides[0])
+        self.assertEqual(overrides[0]["payload"]["flags"], ["R1_OVERRIDDEN", "NOT_OVERRIDDEN"])
+        self.assertEqual(
+            state["twin"]["risk"]["flags"],
+            ["R1_OVERRIDDEN", "note_overridden", "NOT_OVERRIDDEN"],
+        )
+
+        submit_choice(state, script, "review")
+        self.assertEqual(state["status"], "closed")
+        overrides = [event for event in state["events"] if event["type"] == "override"]
+        self.assertEqual(len(overrides), 1)
+        self.assertNotIn("choice_id", overrides[0])
+
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
     return {

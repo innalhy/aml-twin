@@ -603,6 +603,50 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertNotIn("A", cases[0].account_ids)
         self.assertNotIn("H0", cases[0].txn_ids)
 
+    def test_out_of_band_payments_between_slices_do_not_split_the_smurf(self) -> None:
+        accounts = [_account(f"P{index}") for index in range(1, 6)]
+        accounts.extend((_account("P-LINE"), _account("P-LOW"), _account("HUB")))
+        payments = [
+            _payment("T1", "P1", "HUB", 6000, "2026-03-03T10:00:00"),
+            _payment("T2", "P2", "HUB", 6000, "2026-03-03T10:01:00"),
+            _payment("T-LINE", "P-LINE", "HUB", 10000, "2026-03-03T10:02:00"),
+            _payment("T-LOW", "P-LOW", "HUB", 4999, "2026-03-03T10:03:00"),
+            _payment("T3", "P3", "HUB", 6000, "2026-03-03T10:04:00"),
+            _payment("T4", "P4", "HUB", 6000, "2026-03-03T10:05:00"),
+            _payment("T5", "P5", "HUB", 6000, "2026-03-03T10:06:00"),
+        ]
+        cases = graph_cases(_bundle(accounts, payments, source_name="smurf-band-gap"))
+        self.assertEqual(len(cases), 1)
+        case = cases[0]
+        self.assertEqual(case.case_id, "G-SMURF-HUB")
+        self.assertEqual(case.amount_hkd, 30000)
+        self.assertEqual(case.txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+        self.assertEqual(case.account_ids, ("HUB", "P1", "P2", "P3", "P4", "P5"))
+        self.assertNotIn("T-LINE", case.txn_ids)
+        self.assertNotIn("T-LOW", case.txn_ids)
+        self.assertNotIn("P-LINE", case.account_ids)
+        self.assertNotIn("P-LOW", case.account_ids)
+
+    def test_a_below_minimum_earlier_hop_does_not_set_the_cycle_clock(self) -> None:
+        kept = graph_cases(
+            self._cycle(
+                [
+                    ("T-SMALL", "A", "B", 4999, "2026-03-01T10:00:00"),
+                    ("T-BIG", "A", "B", 5000, "2026-03-04T12:00:00"),
+                    ("T2", "B", "C", 5000, "2026-03-04T13:00:00"),
+                    ("T3", "C", "A", 5000, "2026-03-04T14:00:00"),
+                ]
+            )
+        )
+        self.assertEqual(len(kept), 1)
+        case = kept[0]
+        self.assertEqual(case.typology, "circular_flow")
+        self.assertEqual(case.txn_ids, ("T-BIG", "T2", "T3"))
+        self.assertNotIn("T-SMALL", case.txn_ids)
+        self.assertEqual(case.amount_hkd, 15000)
+        self.assertIn("2026-03-04T12:00:00", case.why)
+        self.assertNotIn("2026-03-01", case.why)
+
     def _ring(self, names: str):
         accounts = [_account(name) for name in names]
         payments = [
