@@ -739,6 +739,59 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertEqual(skipped["passed_scenes"], [])
         self.assertIsNone(script["nodes"][0]["choices"][1]["effects"])
 
+    def test_a_decision_patch_applies_again_when_the_walk_returns(self) -> None:
+        script = _script(
+            "n_decide",
+            [
+                {
+                    "id": "n_decide",
+                    "type": "decision",
+                    "twin_patch": {"risk.score_delta": 10, "risk.flags_add": ["SEEN"]},
+                    "choices": [
+                        {
+                            "id": "again",
+                            "label": "Again",
+                            "effects": {"risk.score_delta": 1},
+                            "next": "n_scene",
+                        },
+                        {"id": "stop", "label": "Stop", "next": "n_out"},
+                    ],
+                },
+                {"id": "n_scene", "type": "scene", "next": "n_decide"},
+                {
+                    "id": "n_out",
+                    "type": "outcome",
+                    "twin_patch": {"disposition": "held"},
+                },
+            ],
+            teaching={"acceptable_dispositions": ["held"]},
+        )
+        script["initial_twin_state"] = {"disposition": None, "risk": {"score": 0, "flags": []}}
+        script["rules"] = [{"id": "R1", "when": "seen", "then": "note", "flags": ["SEEN"]}]
+
+        state = start_session(script)
+        self.assertEqual(state["twin"]["risk"]["score"], 10)
+        self.assertEqual(state["twin"]["risk"]["flags"], ["SEEN"])
+
+        submit_choice(state, script, "again")
+        self.assertEqual(state["status"], "open")
+        self.assertEqual(state["node_id"], "n_decide")
+        self.assertEqual(state["passed_scenes"], ["n_scene"])
+        # 10 on the first entry, 1 from the choice, 10 again when the walk returns.
+        self.assertEqual(state["twin"]["risk"]["score"], 21)
+        self.assertEqual(state["twin"]["risk"]["flags"], ["SEEN"])
+        entered = [event["node_id"] for event in state["events"] if event["type"] == "node_entered"]
+        self.assertEqual(entered, ["n_decide", "n_scene", "n_decide"])
+        flagged = [event for event in state["events"] if event["type"] == "rule_flagged"]
+        self.assertEqual([event["payload"]["flags"] for event in flagged], [["SEEN"]])
+
+        submit_choice(state, script, "stop")
+        self.assertEqual(state["status"], "closed")
+        self.assertEqual(state["node_id"], "n_out")
+        self.assertEqual(state["twin"]["risk"]["score"], 21)
+        self.assertEqual(state["twin"]["disposition"], "held")
+        self.assertTrue(teaching_mark(script, "held")["rule_follow"])
+
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
     return {
