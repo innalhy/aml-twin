@@ -15,8 +15,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from app.cases import CaseLibraryError, get_script, library_case, load_library
+from app.cases import CASES_DIR, CaseLibraryError, get_script, library_case, load_library
 from app.machine import play, start_session, submit_choice
+from app.sessions import view_session
 
 CASE_ID = "deepfake-hk-001"
 
@@ -253,6 +254,75 @@ class RuleFlagRecordingTest(unittest.TestCase):
         self.assertEqual(overrides[0]["choice_id"], "override_anyway")
         self.assertEqual(overrides[0]["payload"]["flags"], [])
         self.assertFalse(any(event["type"] == "rule_flagged" for event in state["events"]))
+
+
+class ChoiceIdentityTest(unittest.TestCase):
+    def test_shipped_decisions_keep_unique_choice_ids(self) -> None:
+        load_library.cache_clear()
+        self.assertEqual(CASES_DIR, Path(__file__).resolve().parents[2] / "data" / "cases")
+        for case in load_library().values():
+            for node in case.script["nodes"]:
+                choice_ids = [choice["id"] for choice in node.get("choices") or []]
+                self.assertEqual(
+                    len(choice_ids),
+                    len(set(choice_ids)),
+                    f"{case.case_id} {node['id']} repeats a choice id",
+                )
+
+    def test_duplicate_choice_id_lists_both_and_the_cached_script_runs_the_later_one(self) -> None:
+        script = {
+            "case_id": "dup-choice",
+            "title": "Duplicate choice",
+            "start_node_id": "n_decide",
+            "initial_twin_state": {"disposition": None},
+            "nodes": [
+                {
+                    "id": "n_decide",
+                    "type": "decision",
+                    "title": "Pick",
+                    "prompt": "",
+                    "choices": [
+                        {
+                            "id": "same",
+                            "label": "First ending",
+                            "effects": {"disposition": "first"},
+                            "next": "n_first",
+                        },
+                        {
+                            "id": "same",
+                            "label": "Second ending",
+                            "effects": {"disposition": "second"},
+                            "next": "n_second",
+                        },
+                    ],
+                },
+                {"id": "n_first", "type": "outcome", "title": "First", "prompt": ""},
+                {"id": "n_second", "type": "outcome", "title": "Second", "prompt": ""},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, [("dup.example.json", script, None)])
+            with _isolated(root):
+                cached = get_script("dup-choice")
+                self.assertIsNotNone(cached)
+                assert cached is not None
+                self.assertIsNotNone(library_case(cached))
+                state = start_session(cached)
+                state["session_id"] = "dup"
+                labels = [(choice["id"], choice["label"]) for choice in view_session(state)["node"]["choices"]]
+                self.assertEqual(labels, [("same", "First ending"), ("same", "Second ending")])
+                submit_choice(state, cached, "same")
+                self.assertEqual(state["node_id"], "n_second")
+                self.assertEqual(state["twin"]["disposition"], "second")
+                self.assertEqual(state["status"], "closed")
+
+                copied = json.loads(json.dumps(dict(cached)))
+                self.assertIsNone(library_case(copied))
+                copied_state = start_session(copied)
+                submit_choice(copied_state, copied, "same")
+                self.assertEqual(copied_state["node_id"], "n_first")
+                self.assertEqual(copied_state["twin"]["disposition"], "first")
 
 
 if __name__ == "__main__":

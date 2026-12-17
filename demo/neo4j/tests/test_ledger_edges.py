@@ -556,6 +556,94 @@ class DetectorBoundaryTest(unittest.TestCase):
                 self.assertEqual(cases[0].txn_ids, ("T-OUT",))
                 self.assertNotIn("SRC", cases[0].account_ids)
 
+    def test_later_inbound_stays_on_the_mule_until_it_breaks_the_ratio(self) -> None:
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        accounts = [
+            _account("SRC"),
+            _account("PT"),
+            _account("MIX", kind="wallet", segment="wallet"),
+        ]
+        kept = graph_cases(
+            _bundle(
+                accounts,
+                [
+                    _payment("T-IN", "SRC", "PT", 20000, "2026-03-03T10:00:00"),
+                    _payment("T-OUT", "PT", "MIX", 20000, "2026-03-03T12:00:00"),
+                    _payment("T-LATE", "SRC", "PT", 1000, "2026-03-03T18:00:00"),
+                ],
+                wallets=wallets,
+                source_name="late-inbound-kept",
+            )
+        )
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].typology, "mule_to_mixer")
+        self.assertEqual(set(kept[0].account_ids), {"SRC", "PT", "MIX"})
+        self.assertEqual(set(kept[0].txn_ids), {"T-IN", "T-LATE", "T-OUT"})
+        self.assertEqual(kept[0].amount_hkd, 41000)
+
+        dropped = graph_cases(
+            _bundle(
+                accounts,
+                [
+                    _payment("T-IN", "SRC", "PT", 20000, "2026-03-03T10:00:00"),
+                    _payment("T-OUT", "PT", "MIX", 15000, "2026-03-03T12:00:00"),
+                    _payment("T-LATE", "SRC", "PT", 10000, "2026-03-03T18:00:00"),
+                ],
+                wallets=wallets,
+                source_name="late-inbound-breaks-ratio",
+            )
+        )
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual(set(dropped[0].account_ids), {"PT", "MIX"})
+        self.assertEqual(dropped[0].txn_ids, ("T-OUT",))
+        self.assertEqual(dropped[0].amount_hkd, 15000)
+        self.assertNotIn("SRC", dropped[0].account_ids)
+        self.assertNotIn("T-LATE", dropped[0].txn_ids)
+        self.assertNotIn("T-IN", dropped[0].txn_ids)
+
+    def test_self_payment_counts_on_both_sides_of_the_pass_through(self) -> None:
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        accounts = [
+            _account("SRC"),
+            _account("PT"),
+            _account("MIX", kind="wallet", segment="wallet"),
+        ]
+        plain = graph_cases(
+            _bundle(
+                accounts,
+                [
+                    _payment("T-IN", "SRC", "PT", 10000, "2026-03-03T10:00:00"),
+                    _payment("T-OUT", "PT", "MIX", 10000, "2026-03-03T12:00:00"),
+                ],
+                wallets=wallets,
+                source_name="under-floor",
+            )
+        )
+        self.assertEqual(len(plain), 1)
+        self.assertEqual(set(plain[0].account_ids), {"PT", "MIX"})
+        self.assertEqual(plain[0].txn_ids, ("T-OUT",))
+        self.assertNotIn("SRC", plain[0].account_ids)
+
+        boosted = graph_cases(
+            _bundle(
+                accounts,
+                [
+                    _payment("T-SELF", "PT", "PT", 20000, "2026-03-03T09:00:00"),
+                    _payment("T-IN", "SRC", "PT", 10000, "2026-03-03T10:00:00"),
+                    _payment("T-OUT", "PT", "MIX", 10000, "2026-03-03T12:00:00"),
+                ],
+                wallets=wallets,
+                source_name="self-payment",
+            )
+        )
+        self.assertEqual(len(boosted), 1)
+        self.assertEqual(boosted[0].typology, "mule_to_mixer")
+        self.assertEqual(set(boosted[0].account_ids), {"SRC", "PT", "MIX"})
+        self.assertEqual(set(boosted[0].txn_ids), {"T-IN", "T-OUT"})
+        self.assertEqual(boosted[0].amount_hkd, 20000)
+        self.assertNotIn("T-SELF", boosted[0].txn_ids)
+        self.assertNotIn("circular_flow", [case.typology for case in boosted])
+
     def test_mule_stops_after_four_hops_and_ignores_non_control_links(self) -> None:
         kept = graph_cases(self._mule_chain())
         self.assertEqual(len(kept), 1)
