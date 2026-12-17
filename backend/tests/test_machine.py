@@ -436,6 +436,55 @@ class MachineEdgeTest(unittest.TestCase):
         plain = play(script, ["review"])
         self.assertFalse(any(event["type"] == "override" for event in plain["events"]))
 
+    def test_a_decision_patch_is_applied_once_before_the_choice(self) -> None:
+        script = _script(
+            "n_decide",
+            [
+                {
+                    "id": "n_decide",
+                    "type": "decision",
+                    "twin_patch": {
+                        "risk.score_delta": 10,
+                        "risk.flags_add": ["FROM_NODE"],
+                    },
+                    "choices": [
+                        {
+                            "id": "hold",
+                            "label": "Hold",
+                            "effects": {
+                                "risk.score_delta": -100,
+                                "risk.flags_add": ["FROM_NODE", "FROM_CHOICE"],
+                            },
+                            "next": "n_out",
+                        }
+                    ],
+                },
+                {
+                    "id": "n_out",
+                    "type": "outcome",
+                    "twin_patch": {"disposition": "held"},
+                },
+            ],
+        )
+        script["initial_twin_state"] = {
+            "disposition": None,
+            "risk": {"score": 20, "flags": []},
+        }
+
+        state = start_session(script)
+        self.assertEqual(state["status"], "open")
+        self.assertEqual(state["node_id"], "n_decide")
+        self.assertIsNone(state["twin"]["disposition"])
+        self.assertEqual(state["twin"]["risk"]["score"], 30)
+        self.assertEqual(state["twin"]["risk"]["flags"], ["FROM_NODE"])
+
+        submit_choice(state, script, "hold")
+        self.assertEqual(state["status"], "closed")
+        self.assertEqual(state["node_id"], "n_out")
+        self.assertEqual(state["twin"]["disposition"], "held")
+        self.assertEqual(state["twin"]["risk"]["score"], -70)
+        self.assertEqual(state["twin"]["risk"]["flags"], ["FROM_NODE", "FROM_CHOICE"])
+
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
     return {

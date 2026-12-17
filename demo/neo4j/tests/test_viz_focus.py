@@ -162,6 +162,48 @@ class VizFocusTest(unittest.TestCase):
         self.assertNotIn("jsdelivr", cleaned)
         self.assertIn("local()", cleaned)
 
+    def test_color_follows_the_focused_story_before_context_or_kind(self) -> None:
+        smurf = _case("G-SMURF-HUB", "smurfing", ("HUB", "BOTH"), ("DEV",))
+        mule = _case("G-MULE-MIX", "mule_to_mixer", ("MIX",), ("BOTH", "CTRL"))
+        cases = (smurf, mule)
+
+        self.assertEqual(
+            _node_color("bank_account", "retail", "smurfing", "HUB", cases, "smurfing"),
+            _STORY_COLOR["smurfing"],
+        )
+        self.assertEqual(
+            _node_color("bank_account", "retail", "smurfing", "HUB", cases, None),
+            _STORY_COLOR["smurfing"],
+        )
+        self.assertEqual(
+            _node_color("bank_account", "retail", "smurfing", "BOTH", cases, "mule_to_mixer"),
+            _CONTEXT_COLOR,
+        )
+        self.assertEqual(
+            _node_color("device", "device", None, "DEV", cases, "smurfing"),
+            _CONTEXT_COLOR,
+        )
+        self.assertEqual(
+            _node_color("device", "device", None, "DEV", cases, "mule_to_mixer"),
+            _DEVICE_COLOR,
+        )
+        self.assertEqual(
+            _node_color("wallet", "wallet", None, "OTHER", cases, "smurfing"),
+            _STORY_COLOR["mule_to_mixer"],
+        )
+        self.assertEqual(
+            _node_color("bank_account", "merchant", None, "SHOP", cases, "all"),
+            _MERCHANT_COLOR,
+        )
+        self.assertEqual(
+            _node_color("bank_account", "employer", None, "PAY", cases, "all"),
+            _MERCHANT_COLOR,
+        )
+        self.assertEqual(
+            _node_color("bank_account", "retail", None, "PLAIN", cases, "all"),
+            _ORDINARY_COLOR,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
