@@ -1772,6 +1772,35 @@ class DetectorBoundaryTest(unittest.TestCase):
         with self.assertRaisesRegex(LedgerError, "stopped after 500 paths"):
             graph_cases(bundle)
 
+    def test_smurf_total_beats_payer_count(self) -> None:
+        # Same money, more payers later: the earlier window stays.
+        tied = self._smurf_payments(
+            [(f"A{index}", 6000) for index in range(1, 6)]
+            + [(f"B{index}", 5000) for index in range(1, 7)],
+            start="2026-03-01T10:00:00",
+            second_start="2026-03-06T12:00:00",
+            split_after=5,
+        )
+        earlier = graph_cases(tied)
+        self.assertEqual(len(earlier), 1)
+        self.assertEqual(earlier[0].amount_hkd, 30000)
+        self.assertEqual(earlier[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+        self.assertEqual(set(earlier[0].account_ids), {"HUB", "A1", "A2", "A3", "A4", "A5"})
+
+        # More payers earlier, less money: the richer later window wins.
+        richer = self._smurf_payments(
+            [(f"A{index}", 5000) for index in range(1, 7)]
+            + [(f"B{index}", 7000) for index in range(1, 6)],
+            start="2026-03-01T10:00:00",
+            second_start="2026-03-06T12:00:00",
+            split_after=6,
+        )
+        chosen = graph_cases(richer)
+        self.assertEqual(len(chosen), 1)
+        self.assertEqual(chosen[0].amount_hkd, 35000)
+        self.assertEqual(chosen[0].txn_ids, ("T7", "T8", "T9", "T10", "T11"))
+        self.assertEqual(set(chosen[0].account_ids), {"HUB", "B1", "B2", "B3", "B4", "B5"})
+
 
 class ReportColumnTest(unittest.TestCase):
     def test_before_and_after_follow_different_lines(self) -> None:
