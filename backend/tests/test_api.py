@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,6 +38,10 @@ class ApiTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def _days_ago(self, days: int) -> str:
+        moment = datetime.now(timezone.utc) - timedelta(days=days)
+        return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
     def _stamp(self, session_id: str, updated_at: str) -> None:
         conn = sqlite3.connect(store_path())
@@ -675,6 +680,111 @@ class ApiTest(unittest.TestCase):
         after = fetch_state(opened["session_id"])
         self.assertEqual(after, before)
 
+    def test_a_failed_choice_patch_does_not_save_or_commit_eviction(self) -> None:
+        use_store(store_path(), ttl_seconds=60)
+        expired = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        closed = self.client.post(
+            f"/sessions/{expired['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(closed.status_code, 200, closed.text)
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        self._stamp(expired["session_id"], "2000-01-01T00:00:00Z")
+        before_open = self._stored(opened["session_id"])
+        before_expired = self._stored(expired["session_id"])
+        self.assertEqual(opened["twin"]["risk"]["score"], 20)
+
+        # The score key is applied, then the flag key is refused. The row must
+        # keep 20, and the expired closed session must stay until a later read.
+        broken = {
+            "case_id": "deepfake-hk-001",
+            "title": "Synthetic",
+            "start_node_id": opened["node"]["id"],
+            "initial_twin_state": {"disposition": None, "risk": {"score": 20, "flags": []}},
+            "nodes": [
+                {
+                    "id": opened["node"]["id"],
+                    "type": "decision",
+                    "choices": [
+                        {
+                            "id": "pass_video",
+                            "label": "Bad",
+                            "next": "n_out",
+                            "effects": {"risk.score_delta": 5, "risk.flags_add": "nope"},
+                        }
+                    ],
+                },
+                {"id": "n_out", "type": "outcome"},
+            ],
+        }
+        quiet = TestClient(app, raise_server_exceptions=False)
+        with patch("app.sessions.get_script", return_value=broken):
+            refused = quiet.post(
+                f"/sessions/{opened['session_id']}/decisions",
+                json={"choice_id": "pass_video"},
+            )
+        self.assertGreaterEqual(refused.status_code, 500, refused.text)
+        self.assertEqual(self._stored(opened["session_id"]), before_open)
+        self.assertEqual(self._stored(expired["session_id"]), before_expired)
+
+        follow = self.client.get(f"/sessions/{opened['session_id']}")
+        self.assertEqual(follow.status_code, 200, follow.text)
+        self.assertEqual(follow.json()["twin"]["risk"]["score"], 20)
+        self.assertEqual(follow.json()["status"], "open")
+        self.assertIsNone(self._stored(expired["session_id"]))
+
+    def test_a_choice_with_no_next_does_not_save_or_commit_eviction(self) -> None:
+        use_store(store_path(), ttl_seconds=60)
+        expired = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        closed = self.client.post(
+            f"/sessions/{expired['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(closed.status_code, 200, closed.text)
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        self._stamp(expired["session_id"], "2000-01-01T00:00:00Z")
+        before_open = self._stored(opened["session_id"])
+        before_expired = self._stored(expired["session_id"])
+
+        # Effects land before the missing next raises KeyError. The route
+        # reports that as an unknown session. The score and the eviction
+        # still roll back.
+        broken = {
+            "case_id": "deepfake-hk-001",
+            "title": "Synthetic",
+            "start_node_id": opened["node"]["id"],
+            "initial_twin_state": {"disposition": None, "risk": {"score": 20, "flags": []}},
+            "nodes": [
+                {
+                    "id": opened["node"]["id"],
+                    "type": "decision",
+                    "choices": [
+                        {
+                            "id": "pass_video",
+                            "label": "Bad",
+                            "effects": {"risk.score_delta": 5},
+                        }
+                    ],
+                }
+            ],
+        }
+        quiet = TestClient(app, raise_server_exceptions=False)
+        with patch("app.sessions.get_script", return_value=broken):
+            refused = quiet.post(
+                f"/sessions/{opened['session_id']}/decisions",
+                json={"choice_id": "pass_video"},
+            )
+        self.assertEqual(refused.status_code, 404, refused.text)
+        self.assertEqual(refused.json()["detail"], "unknown session")
+        self.assertEqual(self._stored(opened["session_id"]), before_open)
+        self.assertEqual(self._stored(expired["session_id"]), before_expired)
+
+        follow = self.client.get(f"/sessions/{opened['session_id']}")
+        self.assertEqual(follow.status_code, 200, follow.text)
+        self.assertEqual(follow.json()["twin"]["risk"]["score"], 20)
+        self.assertEqual(follow.json()["node"]["id"], opened["node"]["id"])
+        self.assertIsNone(self._stored(expired["session_id"]))
+
     def test_session_id_collision_retries_then_stops(self) -> None:
         seeded = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         conn = sqlite3.connect(store_path())
@@ -762,9 +872,9 @@ class ApiTest(unittest.TestCase):
             json={"choice_id": "reject_onboarding"},
         )
         self.assertEqual(closed.status_code, 200, closed.text)
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(older["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-27T00:00:00Z")
+        # Both stamps sit inside the seven-day TTL, so the cap chooses the row.
+        self._stamp(older["session_id"], self._days_ago(3))
+        self._stamp(newer["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -950,10 +1060,10 @@ class ApiTest(unittest.TestCase):
             )
             self.assertEqual(done.status_code, 200, done.text)
         kept_open = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(kept_open["session_id"], "2026-11-27T00:00:00Z")
+        # Closed rows stay inside the seven-day TTL, so the cap drops only the oldest.
+        self._stamp(oldest["session_id"], self._days_ago(4))
+        self._stamp(newer["session_id"], self._days_ago(2))
+        self._stamp(kept_open["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -973,10 +1083,10 @@ class ApiTest(unittest.TestCase):
         )
         self.assertEqual(done.status_code, 200, done.text)
         open_keep = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(open_oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(open_keep["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(closed_row["session_id"], "2026-11-27T00:00:00Z")
+        # The closed row is the newest, and all three sit inside the TTL.
+        self._stamp(open_oldest["session_id"], self._days_ago(4))
+        self._stamp(open_keep["session_id"], self._days_ago(2))
+        self._stamp(closed_row["session_id"], self._days_ago(1))
 
         use_store(store_path(), cap=2)
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
