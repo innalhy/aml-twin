@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,6 +38,14 @@ class ApiTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def _days_ago(self, days: int) -> str:
+        moment = datetime.now(timezone.utc) - timedelta(days=days)
+        return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+    def _minutes_ago(self, minutes: int) -> str:
+        moment = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
     def _stamp(self, session_id: str, updated_at: str) -> None:
         conn = sqlite3.connect(store_path())
@@ -745,8 +754,9 @@ class ApiTest(unittest.TestCase):
             json={"choice_id": "reject_onboarding"},
         )
         self.assertEqual(closed.status_code, 200, closed.text)
-        self._stamp(older, "2026-03-01T00:00:00Z")
-        self._stamp(newer, "2026-03-03T00:00:00Z")
+        # Both stamps sit inside the seven-day TTL, so the cap chooses the closed row.
+        self._stamp(older, self._days_ago(3))
+        self._stamp(newer, self._days_ago(1))
         third = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
         self.assertEqual(listed, [third, older])
@@ -762,9 +772,9 @@ class ApiTest(unittest.TestCase):
             json={"choice_id": "reject_onboarding"},
         )
         self.assertEqual(closed.status_code, 200, closed.text)
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(older["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-27T00:00:00Z")
+        # Both stamps sit inside the seven-day TTL, so the cap chooses the row.
+        self._stamp(older["session_id"], self._days_ago(3))
+        self._stamp(newer["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -950,10 +960,10 @@ class ApiTest(unittest.TestCase):
             )
             self.assertEqual(done.status_code, 200, done.text)
         kept_open = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(kept_open["session_id"], "2026-11-27T00:00:00Z")
+        # Closed rows stay inside the seven-day TTL, so the cap drops only the oldest.
+        self._stamp(oldest["session_id"], self._days_ago(4))
+        self._stamp(newer["session_id"], self._days_ago(2))
+        self._stamp(kept_open["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -973,10 +983,10 @@ class ApiTest(unittest.TestCase):
         )
         self.assertEqual(done.status_code, 200, done.text)
         open_keep = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(open_oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(open_keep["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(closed_row["session_id"], "2026-11-27T00:00:00Z")
+        # The closed row is the newest, and all three sit inside the TTL.
+        self._stamp(open_oldest["session_id"], self._days_ago(4))
+        self._stamp(open_keep["session_id"], self._days_ago(2))
+        self._stamp(closed_row["session_id"], self._days_ago(1))
 
         use_store(store_path(), cap=2)
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
@@ -1027,6 +1037,35 @@ class ApiTest(unittest.TestCase):
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
         self.assertEqual(listed, [second])
         self.assertEqual(self.client.get(f"/sessions/{first}").status_code, 404)
+
+        with patch.dict(
+            "os.environ",
+            {"TWINAML_SESSION_CAP": "-4", "TWINAML_SESSION_TTL_HOURS": "-3"},
+        ):
+            _apply_env_limits()
+        self.assertEqual(sessions_mod._CAP, 1)
+        self.assertEqual(sessions_mod._TTL_SECONDS, 0)
+
+    def test_ttl_zero_expires_a_closed_session_and_keeps_an_open_one(self) -> None:
+        use_store(store_path(), ttl_seconds=0)
+        closed = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        done = self.client.post(
+            f"/sessions/{closed['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(done.status_code, 200, done.text)
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        past = self._minutes_ago(1)
+        self._stamp(closed["session_id"], past)
+        self._stamp(opened["session_id"], past)
+
+        self.assertEqual(self.client.get(f"/sessions/{closed['session_id']}").status_code, 404)
+        self.assertEqual(self.client.get(f"/sessions/{opened['session_id']}").status_code, 200)
+        listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
+        self.assertEqual(listed, [opened["session_id"]])
+        self.assertIsNone(self._stored(closed["session_id"]))
+        self.assertEqual(self._stored(opened["session_id"])[1], "open")
+
     def test_open_session_that_is_not_waiting_is_not_rewritten(self) -> None:
         opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         session_id = opened["session_id"]

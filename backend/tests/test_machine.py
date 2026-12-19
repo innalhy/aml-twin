@@ -149,6 +149,10 @@ class EffectsTest(unittest.TestCase):
         checks = [
             ("nope", "patch is not an object"),
             ({".": 1}, "empty path segment"),
+            ({"": 1}, "empty path segment"),
+            ({".risk": 1}, "empty path segment"),
+            ({"risk.": 1}, "empty path segment"),
+            ({"risk.score.": 1}, "empty path segment"),
             ({"risk..score": 1}, "empty path segment"),
             ({"risk.flags_add": "R1_BLOCK"}, "must be an array of strings"),
             ({"risk.flags_add": ["R1_BLOCK", 2]}, "must be an array of strings"),

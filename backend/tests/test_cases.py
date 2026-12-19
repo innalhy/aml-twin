@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from app.cases import CASES_DIR, CaseLibraryError, get_script, library_case, load_library
+from app.cases import CASES_DIR, CaseLibraryError, get_script, library_case, list_cases, load_library
 from app.machine import play, start_session, submit_choice
 from app.sessions import view_session
 
@@ -88,6 +88,31 @@ class LibraryGuardTest(unittest.TestCase):
 
         copied = json.loads(json.dumps(dict(first)))
         self.assertIsNone(library_case(copied))
+
+    def test_playing_the_cached_script_leaves_the_library_unchanged(self) -> None:
+        load_library.cache_clear()
+        expected = json.loads((CASES_DIR / "01-deepfake-hk-001.example.json").read_text(encoding="utf-8"))
+        cached = get_script(CASE_ID)
+        self.assertIsNotNone(cached)
+        assert cached is not None
+        state = play(cached, ["redo_liveness", "override_r1", "file_str"])
+        self.assertEqual(state["status"], "closed")
+        self.assertEqual(state["twin"]["disposition"], "str_drafted")
+        again = get_script(CASE_ID)
+        self.assertIs(again, cached)
+        self.assertEqual(again["title"], expected["title"])
+        self.assertEqual(json.loads(json.dumps(again["nodes"])), expected["nodes"])
+        self.assertEqual(
+            json.loads(json.dumps(again["initial_twin_state"])),
+            expected["initial_twin_state"],
+        )
+        listed = list_cases()
+        row = next(item for item in listed if item["case_id"] == CASE_ID)
+        row["title"] = "tampered"
+        row["themes"].append("INJECTED")
+        fresh = next(item for item in list_cases() if item["case_id"] == CASE_ID)
+        self.assertEqual(fresh["title"], expected["title"])
+        self.assertNotIn("INJECTED", fresh["themes"])
 
     def test_cached_and_copied_scripts_record_the_same_rule_flags(self) -> None:
         load_library.cache_clear()
@@ -176,6 +201,14 @@ class LibraryGuardTest(unittest.TestCase):
                 with self.assertRaisesRegex(CaseLibraryError, "missing"):
                     load_library()
             (root / "index.json").write_text('{"cases": []}', encoding="utf-8")
+            with _isolated(root):
+                with self.assertRaisesRegex(CaseLibraryError, "has no cases"):
+                    load_library()
+            (root / "index.json").write_text('{"cases": {"case_id": "case-a"}}', encoding="utf-8")
+            with _isolated(root):
+                with self.assertRaisesRegex(CaseLibraryError, "has no cases"):
+                    load_library()
+            (root / "index.json").write_text("{}", encoding="utf-8")
             with _isolated(root):
                 with self.assertRaisesRegex(CaseLibraryError, "has no cases"):
                     load_library()
