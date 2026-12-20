@@ -157,6 +157,8 @@ class EffectsTest(unittest.TestCase):
             ({"risk.score_delta": "1"}, "must be a finite number"),
             ({"account.score_delta": 1}, "needs an existing number"),
             ({"risk.flags_delta": ["X"]}, "undefined suffix"),
+            ({"account.holds_add": ["outbound"]}, "undefined suffix"),
+            ({"risk.score_add": 1}, "undefined suffix"),
             ({"missing.value": 1}, "has no parent object"),
         ]
         for patch, message in checks:
@@ -288,6 +290,15 @@ class EffectsTest(unittest.TestCase):
         self.assertEqual(twin["risk"]["flags"], ["R1_BLOCK"])
         apply_patch(twin, {"risk.score_delta": 0})
         self.assertEqual(twin["risk"]["score"], -15)
+
+    def test_score_delta_refuses_a_numeric_string_already_on_the_twin(self) -> None:
+        twin = {"risk": {"score": "20", "flags": ["R1_BLOCK"]}}
+        before = json.dumps(twin)
+        with self.assertRaisesRegex(ScriptError, "needs an existing number"):
+            apply_patch(twin, {"risk.score_delta": 5})
+        self.assertEqual(json.dumps(twin), before)
+        self.assertEqual(twin["risk"]["score"], "20")
+        self.assertEqual(twin["risk"]["flags"], ["R1_BLOCK"])
 
 
 class DeepfakeTest(unittest.TestCase):

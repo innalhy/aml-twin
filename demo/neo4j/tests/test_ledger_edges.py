@@ -239,6 +239,21 @@ class LedgerValidationTest(unittest.TestCase):
         self.assertEqual(bundle.accounts["account_id"].tolist(), ["A", "B"])
         self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
 
+    def test_payments_are_sorted_by_time_then_txn_id(self) -> None:
+        bundle = _bundle(
+            [_account("A", kind=" bank_account "), _account("B")],
+            [
+                _payment("T2", "A", "B", 12000, "2026-03-03T12:00:00"),
+                _payment("T1", "A", "B", 11000, "2026-03-03T11:00:00"),
+                _payment("T0", "A", "B", 10000, "2026-03-03T11:00:00"),
+            ],
+        )
+        self.assertEqual(bundle.accounts["kind"].tolist(), ["bank_account", "bank_account"])
+        self.assertEqual(bundle.transactions["txn_id"].tolist(), ["T0", "T1", "T2"])
+        alerts = amount_alerts(bundle, 10000)
+        self.assertEqual([alert.txn_id for alert in alerts], ["T0", "T1", "T2"])
+        self.assertEqual([alert.alert_id for alert in alerts], ["R-001", "R-002", "R-003"])
+
     def test_non_finite_amounts_are_refused(self) -> None:
         pair = [_account("A"), _account("B")]
         for raw in ("nan", "NaN", "inf", "+inf", "-inf"):

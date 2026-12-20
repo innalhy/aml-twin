@@ -200,6 +200,49 @@ class LibraryGuardTest(unittest.TestCase):
                 with self.assertRaisesRegex(CaseLibraryError, "the limit is"):
                     load_library()
 
+    def test_missing_or_unreadable_script_fails_the_library(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.json").write_text(
+                json.dumps(
+                    {
+                        "cases": [
+                            {
+                                "case_id": "gone",
+                                "file": "gone.example.json",
+                                "sha256": "0" * 64,
+                                "bytes": 12,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with _isolated(root):
+                with self.assertRaises(FileNotFoundError):
+                    load_library()
+            raw = b"{not-json"
+            (root / "bad.example.json").write_bytes(raw)
+            (root / "index.json").write_text(
+                json.dumps(
+                    {
+                        "cases": [
+                            {
+                                "case_id": "bad",
+                                "file": "bad.example.json",
+                                "sha256": hashlib.sha256(raw).hexdigest(),
+                                "bytes": len(raw),
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with _isolated(root):
+                with self.assertRaises(json.JSONDecodeError):
+                    load_library()
+            self.assertIsNone(get_script("no-such-case"))
+
 
 class RuleFlagRecordingTest(unittest.TestCase):
     def _script(self) -> dict:
