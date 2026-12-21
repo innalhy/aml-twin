@@ -158,6 +158,13 @@ class LedgerValidationTest(unittest.TestCase):
             ),
             (
                 lambda: _bundle(
+                    [_account("A"), _account("DEV", kind="device", segment="device")],
+                    [_payment("T1", "A", "DEV")],
+                ),
+                "kind device",
+            ),
+            (
+                lambda: _bundle(
                     pair,
                     paid,
                     relationships=pd.DataFrame(
@@ -238,6 +245,24 @@ class LedgerValidationTest(unittest.TestCase):
         )
         self.assertEqual(bundle.accounts["account_id"].tolist(), ["A", "B"])
         self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
+
+    def test_extra_upload_columns_are_dropped(self) -> None:
+        accounts = pd.DataFrame([_account("A"), _account("B")], columns=ACCOUNT_COLUMNS)
+        accounts["secret"] = "leak"
+        payments = pd.DataFrame([_payment("T1", "A", "B", 8000)], columns=TRANSACTION_COLUMNS)
+        payments["secret"] = "leak"
+        bundle = assemble(
+            accounts,
+            payments,
+            empty_relationships(),
+            empty_wallets(),
+            "extra-columns",
+        )
+        self.assertEqual(list(bundle.accounts.columns), ACCOUNT_COLUMNS)
+        self.assertEqual(list(bundle.transactions.columns), TRANSACTION_COLUMNS)
+        self.assertNotIn("secret", bundle.accounts.columns)
+        self.assertNotIn("secret", bundle.transactions.columns)
+        self.assertEqual(bundle.transactions["txn_id"].tolist(), ["T1"])
 
     def test_non_finite_amounts_are_refused(self) -> None:
         pair = [_account("A"), _account("B")]
@@ -620,6 +645,24 @@ class DetectorBoundaryTest(unittest.TestCase):
                     bundle.accounts.loc[bundle.accounts["account_id"] == "HUB", "segment"].iloc[0],
                     segment.strip(),
                 )
+
+    def test_a_smurf_under_the_sum_floor_is_not_a_case(self) -> None:
+        accounts = [_account(f"P{index}") for index in range(1, 6)]
+        accounts.append(_account("HUB"))
+        short = [
+            _payment(f"T{index}", f"P{index}", "HUB", 6000, f"2026-03-03T10:0{index}:00")
+            for index in range(1, 5)
+        ]
+        short.append(_payment("T5", "P5", "HUB", 5999, "2026-03-03T10:05:00"))
+        self.assertEqual(graph_cases(_bundle(accounts, short, source_name="sum-29999")), ())
+        floor = [
+            _payment(f"T{index}", f"P{index}", "HUB", 6000, f"2026-03-03T10:0{index}:00")
+            for index in range(1, 6)
+        ]
+        kept = graph_cases(_bundle(accounts, floor, source_name="sum-30000"))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].amount_hkd, 30000)
+        self.assertEqual(kept[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
 
     def test_cycle_cutoffs(self) -> None:
         closed = graph_cases(
