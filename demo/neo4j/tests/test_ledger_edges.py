@@ -239,6 +239,35 @@ class LedgerValidationTest(unittest.TestCase):
         self.assertEqual(bundle.accounts["account_id"].tolist(), ["A", "B"])
         self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
 
+    def test_extra_relationship_and_watchlist_columns_are_dropped(self) -> None:
+        accounts = pd.DataFrame(
+            [_account("A"), _account("B"), _account("MIX", kind="wallet", segment="wallet")],
+            columns=ACCOUNT_COLUMNS,
+        )
+        payments = pd.DataFrame([_payment("T1", "A", "MIX", 20000)], columns=TRANSACTION_COLUMNS)
+        relationships = pd.DataFrame(
+            [{"from_id": "B", "to_id": "A", "rel_type": "CONTROLS", "note": "kept", "secret": "leak"}],
+        )
+        wallets = pd.DataFrame(
+            [{"account_id": "MIX", "list_name": "sandbox_mixer_watchlist", "reason": "test", "secret": "leak"}],
+        )
+        bundle = assemble(
+            accounts,
+            payments,
+            relationships,
+            wallets,
+            "extra-optional-columns",
+        )
+        self.assertEqual(list(bundle.relationships.columns), RELATIONSHIP_COLUMNS)
+        self.assertEqual(list(bundle.wallets.columns), WALLET_COLUMNS)
+        self.assertNotIn("secret", bundle.relationships.columns)
+        self.assertNotIn("secret", bundle.wallets.columns)
+        self.assertEqual(bundle.relationships["note"].tolist(), ["kept"])
+        cases = graph_cases(bundle)
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].typology, "mule_to_mixer")
+        self.assertEqual(cases[0].context_ids, ("B",))
+
     def test_non_finite_amounts_are_refused(self) -> None:
         pair = [_account("A"), _account("B")]
         for raw in ("nan", "NaN", "inf", "+inf", "-inf"):

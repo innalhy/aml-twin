@@ -168,6 +168,11 @@ export function runDeepfakePathTests() {
   assert.throws(() => applyPatch(scored, { "risk.score_delta": true }), /finite number/);
   assert.throws(() => applyPatch(scored, { "risk.score_delta": false }), /finite number/);
   assert.equal(scored.risk.score, 1);
+  assert.throws(() => applyPatch(scored, ["risk.score_delta", 1]), /not an object/);
+  assert.throws(() => applyPatch(scored, { "": 1 }), /empty path segment/);
+  assert.equal(scored.risk.score, 1);
+  applyPatch(scored, undefined);
+  assert.equal(scored.risk.score, 1);
   assert.throws(() => applyPatch({ account: { opened: false } }, { "missing.leaf": true }), /no parent/);
 
   const sample = play(script, ["pass_video", "file_str"]);

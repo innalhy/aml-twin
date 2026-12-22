@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,6 +38,10 @@ class ApiTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def _days_ago(self, days: int) -> str:
+        moment = datetime.now(timezone.utc) - timedelta(days=days)
+        return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
     def _stamp(self, session_id: str, updated_at: str) -> None:
         conn = sqlite3.connect(store_path())
@@ -73,6 +78,48 @@ class ApiTest(unittest.TestCase):
         self.assertIn("deepfake-hk-001", ids)
         self.assertIn("hk-hkma-cdd-001", ids)
         self.assertGreaterEqual(len(ids), 11)
+
+    def test_every_catalog_case_opens_and_accepts_its_first_choice(self) -> None:
+        listed = self.client.get("/cases").json()["cases"]
+        self.assertGreaterEqual(len(listed), 13)
+        for row in listed:
+            case_id = row["case_id"]
+            with self.subTest(case_id=case_id):
+                detail = self.client.get(f"/cases/{case_id}")
+                self.assertEqual(detail.status_code, 200, detail.text)
+                published = json.dumps(detail.json())
+                self.assertNotIn("nodes", published)
+                self.assertNotIn("initial_twin_state", published)
+                self.assertNotIn("twin_patch", published)
+
+                opened = self.client.post("/sessions", json={"case_id": case_id})
+                self.assertEqual(opened.status_code, 201, opened.text)
+                body = opened.json()
+                self.assertEqual(body["case_id"], case_id)
+                self.assertEqual(body["status"], "open")
+                self.assertEqual(body["node"]["type"], "decision")
+                self.assertNotIn("next", body["node"])
+                self.assertNotIn("twin_patch", body["node"])
+                self.assertTrue(body["node"]["choices"])
+                for choice in body["node"]["choices"]:
+                    self.assertEqual(set(choice), {"id", "label", "rationale"})
+
+                choice_id = body["node"]["choices"][0]["id"]
+                stepped = self.client.post(
+                    f"/sessions/{body['session_id']}/decisions",
+                    json={"choice_id": choice_id},
+                )
+                self.assertEqual(stepped.status_code, 200, stepped.text)
+                after = stepped.json()
+                self.assertIn(after["status"], {"open", "closed"})
+                self.assertNotIn("next", after["node"])
+                self.assertNotIn("twin_patch", after["node"])
+                if after["status"] == "open":
+                    for choice in after["node"]["choices"]:
+                        self.assertEqual(set(choice), {"id", "label", "rationale"})
+                again = self.client.get(f"/sessions/{body['session_id']}")
+                self.assertEqual(again.status_code, 200, again.text)
+                self.assertEqual(again.json()["status"], after["status"])
 
     def test_case_and_session_publish_rule_flags(self) -> None:
         detail = self.client.get("/cases/deepfake-hk-001")
@@ -582,6 +629,71 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(evidence["override_count"], 0)
         self.assertEqual(evidence["event_count"], len(evidence["event_types"]))
 
+    def test_poor_path_is_marked_on_the_player_dashboard_and_evidence(self) -> None:
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"})
+        self.assertEqual(opened.status_code, 201, opened.text)
+        session_id = opened.json()["session_id"]
+        created_at = opened.json()["created_at"]
+        for choice_id in ("pass_video", "clear_alert"):
+            step = self.client.post(
+                f"/sessions/{session_id}/decisions",
+                json={"choice_id": choice_id},
+            )
+            self.assertEqual(step.status_code, 200, step.text)
+        closed = step.json()
+        self.assertEqual(closed["status"], "closed")
+        self.assertEqual(closed["twin"]["disposition"], "false_positive_cleared")
+        self.assertEqual(closed["teaching"]["disposition"], "false_positive_cleared")
+        self.assertEqual(closed["teaching"]["bucket"], "poor")
+        self.assertTrue(closed["teaching"]["poor_path"])
+        self.assertFalse(closed["teaching"]["incomplete"])
+        self.assertFalse(closed["teaching"]["rule_follow"])
+        self.assertEqual(closed["created_at"], created_at)
+
+        listed = self.client.get("/sessions").json()["sessions"]
+        self.assertEqual(listed[0]["session_id"], session_id)
+        self.assertEqual(listed[0]["disposition"], "false_positive_cleared")
+        self.assertEqual(listed[0]["bucket"], "poor")
+        self.assertTrue(listed[0]["poor_path"])
+        self.assertFalse(listed[0]["incomplete"])
+        self.assertFalse(listed[0]["rule_follow"])
+
+        evidence = self.client.get(f"/sessions/{session_id}/evidence")
+        self.assertEqual(evidence.status_code, 200, evidence.text)
+        card = evidence.json()
+        self.assertEqual(card["disposition"], "false_positive_cleared")
+        self.assertEqual(card["bucket"], "poor")
+        self.assertTrue(card["poor_path"])
+        self.assertFalse(card["rule_follow"])
+        self.assertEqual(card["override_count"], 0)
+
+    def test_a_decision_keeps_created_at_and_advances_updated_at(self) -> None:
+        ticks = {"n": 0}
+
+        def fake_now() -> str:
+            ticks["n"] += 1
+            return f"2026-12-22T10:00:{ticks['n']:02d}Z"
+
+        with patch("app.machine._now", side_effect=fake_now):
+            opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"})
+            self.assertEqual(opened.status_code, 201, opened.text)
+            body = opened.json()
+            self.assertEqual(body["created_at"], body["updated_at"])
+            created_at = body["created_at"]
+            opened_updated = body["updated_at"]
+
+            stepped = self.client.post(
+                f"/sessions/{body['session_id']}/decisions",
+                json={"choice_id": "reject_onboarding"},
+            )
+            self.assertEqual(stepped.status_code, 200, stepped.text)
+            closed = stepped.json()
+            self.assertEqual(closed["created_at"], created_at)
+            self.assertGreater(closed["updated_at"], opened_updated)
+            stored = json.loads(self._stored(body["session_id"])[4])
+            self.assertEqual(stored["created_at"], created_at)
+            self.assertEqual(stored["updated_at"], closed["updated_at"])
+
     def test_closed_session_without_a_disposition_stays_ungraded(self) -> None:
         script = {
             "case_id": "missing-disposition",
@@ -745,8 +857,9 @@ class ApiTest(unittest.TestCase):
             json={"choice_id": "reject_onboarding"},
         )
         self.assertEqual(closed.status_code, 200, closed.text)
-        self._stamp(older, "2026-03-01T00:00:00Z")
-        self._stamp(newer, "2026-03-03T00:00:00Z")
+        # Both stamps sit inside the seven-day TTL, so the cap chooses the closed row.
+        self._stamp(older, self._days_ago(3))
+        self._stamp(newer, self._days_ago(1))
         third = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
         self.assertEqual(listed, [third, older])
@@ -762,9 +875,9 @@ class ApiTest(unittest.TestCase):
             json={"choice_id": "reject_onboarding"},
         )
         self.assertEqual(closed.status_code, 200, closed.text)
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(older["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-27T00:00:00Z")
+        # Both stamps sit inside the seven-day TTL, so the cap chooses the closed row.
+        self._stamp(older["session_id"], self._days_ago(3))
+        self._stamp(newer["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -950,10 +1063,10 @@ class ApiTest(unittest.TestCase):
             )
             self.assertEqual(done.status_code, 200, done.text)
         kept_open = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(kept_open["session_id"], "2026-11-27T00:00:00Z")
+        # Closed rows stay inside the seven-day TTL, so the cap drops only the oldest.
+        self._stamp(oldest["session_id"], self._days_ago(4))
+        self._stamp(newer["session_id"], self._days_ago(2))
+        self._stamp(kept_open["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -973,10 +1086,10 @@ class ApiTest(unittest.TestCase):
         )
         self.assertEqual(done.status_code, 200, done.text)
         open_keep = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
-        # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(open_oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(open_keep["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(closed_row["session_id"], "2026-11-27T00:00:00Z")
+        # The closed row is the newest, and all three sit inside the TTL.
+        self._stamp(open_oldest["session_id"], self._days_ago(4))
+        self._stamp(open_keep["session_id"], self._days_ago(2))
+        self._stamp(closed_row["session_id"], self._days_ago(1))
 
         use_store(store_path(), cap=2)
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
