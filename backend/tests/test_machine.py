@@ -148,6 +148,8 @@ class EffectsTest(unittest.TestCase):
         twin = {"risk": {"score": 20, "flags": ["R1_BLOCK"]}}
         checks = [
             ("nope", "patch is not an object"),
+            (1, "patch is not an object"),
+            (True, "patch is not an object"),
             ({".": 1}, "empty path segment"),
             ({"risk..score": 1}, "empty path segment"),
             ({"risk.flags_add": "R1_BLOCK"}, "must be an array of strings"),

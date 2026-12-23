@@ -277,6 +277,33 @@ class VizFocusTest(unittest.TestCase):
         self.assertTrue(all("dashes" not in edge for edge in edges))
         self.assertNotIn("cdn.jsdelivr.net", html)
 
+    def test_whole_ledger_keeps_every_account_and_widens_case_payments(self) -> None:
+        smurf = _case("G-SMURF-HUB", "smurfing", ("HUB", "P1"), (), ("T-SMURF",))
+        mule = _case("G-MULE-MIX", "mule_to_mixer", ("MIX", "PT"), (), ("T-MULE",))
+        payments = pd.DataFrame(
+            [
+                _payment("T-SMURF", "P1", "HUB", 8000, "slice"),
+                _payment("T-MULE", "PT", "MIX", 15000, "cash-out"),
+                _payment("T-ORD", "P1", "PT", 900, "ordinary"),
+            ],
+            columns=TRANSACTION_COLUMNS,
+        )
+        bundle = _ledger(_accounts("HUB", "P1", "PT", "MIX"), payments=payments)
+        for focus in (None, "all"):
+            with self.subTest(focus=focus):
+                html = network_html(bundle, (smurf, mule), focus=focus)
+                nodes = {node["id"] for node in _drawn_nodes(html)}
+                self.assertEqual(nodes, {"HUB", "P1", "PT", "MIX"})
+                edges = {edge["title"].split("<br>", 1)[0]: edge for edge in _drawn_edges(html)}
+                self.assertEqual(set(edges), {"T-SMURF", "T-MULE", "T-ORD"})
+                self.assertEqual(edges["T-SMURF"]["color"], "#0F172A")
+                self.assertEqual(edges["T-MULE"]["color"], "#0F172A")
+                self.assertEqual(edges["T-ORD"]["color"], "#0F172A")
+                self.assertEqual(edges["T-SMURF"]["width"], 2.4)
+                self.assertEqual(edges["T-MULE"]["width"], 2.4)
+                self.assertEqual(edges["T-ORD"]["width"], 1)
+                self.assertNotIn("cdn.jsdelivr.net", html)
+
     def test_focus_keeps_one_relationship_hop_and_drops_the_next(self) -> None:
         smurf = _case("G-SMURF-HUB", "smurfing", ("HUB", "P1"))
         mule = _case("G-MULE-MIX", "mule_to_mixer", ("MIX",))

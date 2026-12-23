@@ -158,6 +158,13 @@ class LedgerValidationTest(unittest.TestCase):
             ),
             (
                 lambda: _bundle(
+                    [_account("A"), _account("P", kind="person")],
+                    [_payment("T1", "A", "P")],
+                ),
+                "kind person",
+            ),
+            (
+                lambda: _bundle(
                     pair,
                     paid,
                     relationships=pd.DataFrame(
