@@ -174,6 +174,17 @@ class EffectsTest(unittest.TestCase):
         source.append("inbound")
         self.assertEqual(twin["account"]["holds"], ["outbound"])
 
+    def test_replace_creates_a_missing_leaf_and_an_empty_object_changes_nothing(self) -> None:
+        twin = {"account": {"opened": False}}
+        self.assertEqual(apply_patch(twin, {"account.holds": ["outbound"]}), [])
+        self.assertEqual(twin, {"account": {"opened": False, "holds": ["outbound"]}})
+        before = json.dumps(twin)
+        self.assertEqual(apply_patch(twin, {}), [])
+        self.assertEqual(json.dumps(twin), before)
+        with self.assertRaisesRegex(ScriptError, "has no parent object"):
+            apply_patch(twin, {"missing.holds": ["outbound"]})
+        self.assertEqual(json.dumps(twin), before)
+
     def test_fractional_score_delta_applies_and_a_non_object_parent_is_refused(self) -> None:
         twin = {"risk": {"score": 1, "flags": []}}
         self.assertEqual(apply_patch(twin, {"risk.score_delta": 0.5, "risk.flags_add": []}), [])

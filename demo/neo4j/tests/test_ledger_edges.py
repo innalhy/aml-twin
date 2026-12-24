@@ -239,6 +239,17 @@ class LedgerValidationTest(unittest.TestCase):
         self.assertEqual(bundle.accounts["account_id"].tolist(), ["A", "B"])
         self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
 
+        scientific = _bundle(
+            [_account("A"), _account("B")],
+            [_payment("T1", "A", "B", "1e4")],
+        )
+        self.assertEqual(int(scientific.transactions["amount_hkd"].iloc[0]), 10000)
+        with self.assertRaisesRegex(LedgerError, "positive whole number"):
+            _bundle(
+                [_account("A"), _account("B")],
+                [_payment("T1", "A", "B", "1e-1")],
+            )
+
     def test_non_finite_amounts_are_refused(self) -> None:
         pair = [_account("A"), _account("B")]
         for raw in ("nan", "NaN", "inf", "+inf", "-inf"):
@@ -352,6 +363,22 @@ class LedgerValidationTest(unittest.TestCase):
         self.assertTrue(blank.wallets.empty)
         self.assertEqual(graph_cases(blank), ())
 
+    def test_a_padded_watchlist_id_still_names_the_wallet(self) -> None:
+        accounts = [_account("A"), _account("MIX", kind="wallet", segment="wallet")]
+        paid = [_payment("T1", "A", "MIX", 20000)]
+        bundle = _bundle(
+            accounts,
+            paid,
+            wallets=pd.DataFrame([_wallet(" MIX ")], columns=WALLET_COLUMNS),
+            source_name="padded-watchlist",
+        )
+        self.assertEqual(bundle.wallets["account_id"].tolist(), ["MIX"])
+        cases = graph_cases(bundle)
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].case_id, "G-MULE-MIX")
+        self.assertEqual(cases[0].txn_ids, ("T1",))
+        self.assertEqual(cases[0].amount_hkd, 20000)
+
     def test_parsed_times_and_relationship_targets_are_checked(self) -> None:
         pair = [_account("A"), _account("B")]
         paid = pd.DataFrame([_payment("T1", "A", "B")], columns=TRANSACTION_COLUMNS)
@@ -371,6 +398,13 @@ class LedgerValidationTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(LedgerError, "Relationship endpoints must exist"):
             _bundle(pair, [_payment("T1", "A", "B")], relationships=blank_target)
+
+        missing_source = pd.DataFrame(
+            [{"from_id": "GHOST", "to_id": "A", "rel_type": "KNOWS", "note": ""}],
+            columns=RELATIONSHIP_COLUMNS,
+        )
+        with self.assertRaisesRegex(LedgerError, "Relationship endpoints must exist"):
+            _bundle(pair, [_payment("T1", "A", "B")], relationships=missing_source)
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

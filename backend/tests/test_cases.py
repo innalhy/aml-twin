@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from app.cases import CASES_DIR, CaseLibraryError, get_script, library_case, load_library
+from app.cases import CASES_DIR, MAX_SCRIPT_BYTES, CaseLibraryError, get_script, library_case, load_library
 from app.machine import play, start_session, submit_choice
 from app.sessions import view_session
 
@@ -199,6 +199,35 @@ class LibraryGuardTest(unittest.TestCase):
             with _isolated(root):
                 with self.assertRaisesRegex(CaseLibraryError, "the limit is"):
                     load_library()
+
+    def test_script_at_the_byte_limit_is_accepted(self) -> None:
+        script = _valid_script()
+        raw = _raw(script)
+        self.assertLess(len(raw), MAX_SCRIPT_BYTES)
+        padded = raw + (b" " * (MAX_SCRIPT_BYTES - len(raw)))
+        self.assertEqual(len(padded), MAX_SCRIPT_BYTES)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "exact.example.json").write_bytes(padded)
+            (root / "index.json").write_text(
+                json.dumps(
+                    {
+                        "cases": [
+                            {
+                                "case_id": "case-a",
+                                "file": "exact.example.json",
+                                "sha256": hashlib.sha256(padded).hexdigest(),
+                                "bytes": len(padded),
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with _isolated(root):
+                library = load_library()
+                self.assertEqual(set(library), {"case-a"})
+                self.assertEqual(get_script("case-a")["title"], "Synthetic")
 
 
 class RuleFlagRecordingTest(unittest.TestCase):
