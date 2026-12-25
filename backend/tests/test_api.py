@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -48,6 +49,10 @@ class ApiTest(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
+
+    def _days_ago(self, days: int) -> str:
+        moment = datetime.now(timezone.utc) - timedelta(days=days)
+        return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
     def _stored(self, session_id: str):
         conn = sqlite3.connect(store_path())
@@ -582,6 +587,54 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(evidence["override_count"], 0)
         self.assertEqual(evidence["event_count"], len(evidence["event_types"]))
 
+    def test_wiseword_release_clears_holds_and_is_graded_poor(self) -> None:
+        opened = self.client.post("/sessions", json={"case_id": "hk-wiseword-amlmonth-001"})
+        self.assertEqual(opened.status_code, 201, opened.text)
+        session_id = opened.json()["session_id"]
+        self.assertEqual(opened.json()["node"]["id"], "n_frame")
+        self.assertEqual(opened.json()["twin"]["account"]["holds"], [])
+
+        held = None
+        for choice_id in ("one_network", "edd_hold"):
+            held = self.client.post(
+                f"/sessions/{session_id}/decisions",
+                json={"choice_id": choice_id},
+            )
+            self.assertEqual(held.status_code, 200, held.text)
+        assert held is not None
+        self.assertEqual(held.json()["status"], "open")
+        self.assertEqual(held.json()["node"]["id"], "n_r2_gate")
+        self.assertEqual(held.json()["twin"]["account"]["holds"], ["outbound"])
+
+        released = self.client.post(
+            f"/sessions/{session_id}/decisions",
+            json={"choice_id": "release"},
+        )
+        self.assertEqual(released.status_code, 200, released.text)
+        body = released.json()
+        self.assertEqual(body["status"], "closed")
+        self.assertEqual(body["twin"]["account"]["holds"], [])
+        self.assertEqual(body["twin"]["disposition"], "false_positive_cleared")
+        self.assertEqual(body["teaching"]["bucket"], "poor")
+        self.assertTrue(body["teaching"]["poor_path"])
+        self.assertFalse(body["teaching"]["rule_follow"])
+        self.assertIn("R2_IGNORED", body["twin"]["risk"]["flags"])
+
+        listed = self.client.get("/sessions").json()["sessions"]
+        self.assertEqual(listed[0]["session_id"], session_id)
+        self.assertEqual(listed[0]["disposition"], "false_positive_cleared")
+        self.assertEqual(listed[0]["bucket"], "poor")
+        self.assertTrue(listed[0]["poor_path"])
+        self.assertFalse(listed[0]["rule_follow"])
+
+        evidence = self.client.get(f"/sessions/{session_id}/evidence")
+        self.assertEqual(evidence.status_code, 200, evidence.text)
+        card = evidence.json()
+        self.assertEqual(card["disposition"], "false_positive_cleared")
+        self.assertEqual(card["bucket"], "poor")
+        self.assertTrue(card["poor_path"])
+        self.assertFalse(card["rule_follow"])
+
     def test_closed_session_without_a_disposition_stays_ungraded(self) -> None:
         script = {
             "case_id": "missing-disposition",
@@ -745,8 +798,8 @@ class ApiTest(unittest.TestCase):
             json={"choice_id": "reject_onboarding"},
         )
         self.assertEqual(closed.status_code, 200, closed.text)
-        self._stamp(older, "2026-03-01T00:00:00Z")
-        self._stamp(newer, "2026-03-03T00:00:00Z")
+        self._stamp(older, self._days_ago(4))
+        self._stamp(newer, self._days_ago(2))
         third = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
         self.assertEqual(listed, [third, older])
@@ -763,8 +816,8 @@ class ApiTest(unittest.TestCase):
         )
         self.assertEqual(closed.status_code, 200, closed.text)
         # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(older["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-27T00:00:00Z")
+        self._stamp(older["session_id"], self._days_ago(4))
+        self._stamp(newer["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -951,9 +1004,9 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(done.status_code, 200, done.text)
         kept_open = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(kept_open["session_id"], "2026-11-27T00:00:00Z")
+        self._stamp(oldest["session_id"], self._days_ago(4))
+        self._stamp(newer["session_id"], self._days_ago(3))
+        self._stamp(kept_open["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -974,9 +1027,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(done.status_code, 200, done.text)
         open_keep = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(open_oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(open_keep["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(closed_row["session_id"], "2026-11-27T00:00:00Z")
+        self._stamp(open_oldest["session_id"], self._days_ago(4))
+        self._stamp(open_keep["session_id"], self._days_ago(3))
+        self._stamp(closed_row["session_id"], self._days_ago(1))
 
         use_store(store_path(), cap=2)
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
@@ -1027,6 +1080,24 @@ class ApiTest(unittest.TestCase):
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
         self.assertEqual(listed, [second])
         self.assertEqual(self.client.get(f"/sessions/{first}").status_code, 404)
+
+    def test_negative_environment_cap_and_ttl_are_clamped(self) -> None:
+        from app import sessions as sessions_mod
+
+        with patch.dict(
+            "os.environ",
+            {"TWINAML_SESSION_CAP": "-3", "TWINAML_SESSION_TTL_HOURS": "-2"},
+        ):
+            _apply_env_limits()
+        self.assertEqual(sessions_mod._CAP, 1)
+        self.assertEqual(sessions_mod._TTL_SECONDS, 0)
+        first = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        second = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
+        listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
+        self.assertEqual(listed, [second])
+        self.assertEqual(self.client.get(f"/sessions/{first}").status_code, 404)
+        self.assertEqual(self.client.get(f"/sessions/{second}").status_code, 200)
+
     def test_open_session_that_is_not_waiting_is_not_rewritten(self) -> None:
         opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         session_id = opened["session_id"]

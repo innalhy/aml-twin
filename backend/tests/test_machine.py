@@ -152,6 +152,7 @@ class EffectsTest(unittest.TestCase):
             ({"risk..score": 1}, "empty path segment"),
             ({"risk.flags_add": "R1_BLOCK"}, "must be an array of strings"),
             ({"risk.flags_add": ["R1_BLOCK", 2]}, "must be an array of strings"),
+            ({"risk.flags_add": None}, "must be an array of strings"),
             ({"account.flags_add": ["X"]}, "needs an existing array"),
             ({"risk.score_delta": True}, "must be a finite number"),
             ({"risk.score_delta": "1"}, "must be a finite number"),

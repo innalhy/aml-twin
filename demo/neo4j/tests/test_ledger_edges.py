@@ -239,6 +239,18 @@ class LedgerValidationTest(unittest.TestCase):
         self.assertEqual(bundle.accounts["account_id"].tolist(), ["A", "B"])
         self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
 
+    def test_a_date_only_stamp_is_stored_as_midnight(self) -> None:
+        bundle = _bundle(
+            [_account("A"), _account("B")],
+            [
+                _payment("T-LATE", "A", "B", 2000, "2026-03-03T10:00:00"),
+                _payment("T-DAY", "B", "A", 1000, "2026-03-03"),
+            ],
+        )
+        self.assertEqual(bundle.transactions["txn_id"].tolist(), ["T-DAY", "T-LATE"])
+        self.assertEqual(str(bundle.transactions["booked_at"].iloc[0]), "2026-03-03 00:00:00")
+        self.assertEqual(str(bundle.transactions["booked_at"].iloc[1]), "2026-03-03 10:00:00")
+
     def test_non_finite_amounts_are_refused(self) -> None:
         pair = [_account("A"), _account("B")]
         for raw in ("nan", "NaN", "inf", "+inf", "-inf"):
@@ -895,6 +907,24 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(four[0].txn_ids, ("T1", "T2", "T3", "T4"))
         self.assertEqual(four[0].amount_hkd, 20000)
         self.assertEqual(graph_cases(self._ring("ABCDE")), ())
+
+    def test_a_wallet_hop_still_closes_a_three_account_cycle(self) -> None:
+        accounts = [
+            _account("A"),
+            _account("MIX", kind="wallet", segment="wallet"),
+            _account("B"),
+        ]
+        payments = [
+            _payment("T1", "A", "MIX", 5000, "2026-03-03T10:00:00"),
+            _payment("T2", "MIX", "B", 5000, "2026-03-03T11:00:00"),
+            _payment("T3", "B", "A", 5000, "2026-03-03T12:00:00"),
+        ]
+        cases = graph_cases(_bundle(accounts, payments, source_name="wallet-cycle"))
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].typology, "circular_flow")
+        self.assertEqual(cases[0].account_ids, ("A", "MIX", "B"))
+        self.assertEqual(cases[0].txn_ids, ("T1", "T2", "T3"))
+        self.assertEqual(cases[0].amount_hkd, 15000)
 
     def test_mule_search_stops_after_five_hundred_paths(self) -> None:
         # 12 relays by 20 direct senders is the last shape at the path cap.
