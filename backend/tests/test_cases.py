@@ -89,6 +89,20 @@ class LibraryGuardTest(unittest.TestCase):
         copied = json.loads(json.dumps(dict(first)))
         self.assertIsNone(library_case(copied))
 
+    def test_library_case_ignores_a_missing_or_non_string_case_id(self) -> None:
+        load_library.cache_clear()
+        cached = get_script(CASE_ID)
+        self.assertIsNotNone(cached)
+        assert cached is not None
+        self.assertIsNotNone(library_case(cached))
+        self.assertIsNone(library_case({}))
+        self.assertIsNone(library_case({"case_id": None}))
+        self.assertIsNone(library_case({"case_id": 1}))
+        self.assertIsNone(library_case({"case_id": ["deepfake-hk-001"]}))
+        copied = json.loads(json.dumps(dict(cached)))
+        copied["case_id"] = None
+        self.assertIsNone(library_case(copied))
+
     def test_cached_and_copied_scripts_record_the_same_rule_flags(self) -> None:
         load_library.cache_clear()
         cached = get_script(CASE_ID)

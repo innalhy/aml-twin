@@ -757,6 +757,51 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertEqual(skipped["passed_scenes"], [])
         self.assertIsNone(script["nodes"][0]["choices"][1]["effects"])
 
+    def test_a_null_scene_patch_leaves_the_twin_unchanged(self) -> None:
+        script = {
+            "case_id": "null-scene-patch",
+            "title": "Null scene patch",
+            "start_node_id": "n_scene",
+            "initial_twin_state": {
+                "disposition": None,
+                "phase": "open",
+                "risk": {"score": 10, "flags": ["KEEP"]},
+            },
+            "nodes": [
+                {
+                    "id": "n_scene",
+                    "type": "scene",
+                    "next": "n_gate",
+                    "twin_patch": None,
+                },
+                {
+                    "id": "n_gate",
+                    "type": "decision",
+                    "choices": [{"id": "hold", "label": "Hold", "next": "n_out"}],
+                },
+                {
+                    "id": "n_out",
+                    "type": "outcome",
+                    "twin_patch": {"disposition": "held", "phase": "closed"},
+                },
+            ],
+        }
+        opened = start_session(script)
+        self.assertEqual(opened["status"], "open")
+        self.assertEqual(opened["node_id"], "n_gate")
+        self.assertEqual(opened["passed_scenes"], ["n_scene"])
+        self.assertEqual(
+            opened["twin"],
+            {"disposition": None, "phase": "open", "risk": {"score": 10, "flags": ["KEEP"]}},
+        )
+        self.assertIsNone(script["nodes"][0]["twin_patch"])
+
+        submit_choice(opened, script, "hold")
+        self.assertEqual(opened["status"], "closed")
+        self.assertEqual(opened["twin"]["disposition"], "held")
+        self.assertEqual(opened["twin"]["phase"], "closed")
+        self.assertEqual(opened["twin"]["risk"], {"score": 10, "flags": ["KEEP"]})
+
     def test_a_decision_patch_applies_again_when_the_walk_returns(self) -> None:
         script = _script(
             "n_decide",
