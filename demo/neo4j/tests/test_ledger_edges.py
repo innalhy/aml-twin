@@ -239,6 +239,26 @@ class LedgerValidationTest(unittest.TestCase):
         self.assertEqual(bundle.accounts["account_id"].tolist(), ["A", "B"])
         self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
 
+    def test_space_padded_amount_and_stamp_are_accepted(self) -> None:
+        bundle = _bundle(
+            [_account("A"), _account("B")],
+            [_payment("T1", "A", "B", " 8000 ", " 2026-03-03T10:00:00 ")],
+        )
+        self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
+        self.assertEqual(str(bundle.transactions["booked_at"].iloc[0]), "2026-03-03 10:00:00")
+
+    def test_books_at_the_account_and_payment_caps_are_accepted(self) -> None:
+        accounts = [_account(f"A{index}") for index in range(MAX_ACCOUNTS)]
+        payments = [
+            _payment(f"T{index}", "A0", "A1", 1000, "2026-03-03T10:00:00")
+            for index in range(MAX_TRANSACTIONS)
+        ]
+        bundle = _bundle(accounts, payments, source_name="exact-caps")
+        self.assertEqual(len(bundle.accounts), MAX_ACCOUNTS)
+        self.assertEqual(len(bundle.transactions), MAX_TRANSACTIONS)
+        self.assertEqual(bundle.accounts["account_id"].iloc[0], "A0")
+        self.assertEqual(bundle.accounts["account_id"].iloc[-1], f"A{MAX_ACCOUNTS - 1}")
+
     def test_non_finite_amounts_are_refused(self) -> None:
         pair = [_account("A"), _account("B")]
         for raw in ("nan", "NaN", "inf", "+inf", "-inf"):

@@ -89,6 +89,15 @@ class LibraryGuardTest(unittest.TestCase):
         copied = json.loads(json.dumps(dict(first)))
         self.assertIsNone(library_case(copied))
 
+    def test_library_case_returns_none_for_an_unknown_case_id(self) -> None:
+        load_library.cache_clear()
+        cached = get_script(CASE_ID)
+        self.assertIsNotNone(cached)
+        assert cached is not None
+        self.assertIsNotNone(library_case(cached))
+        self.assertIsNone(library_case({"case_id": "no-such-case"}))
+        self.assertIsNone(library_case({"case_id": "deepfake-hk-001 "}))
+
     def test_cached_and_copied_scripts_record_the_same_rule_flags(self) -> None:
         load_library.cache_clear()
         cached = get_script(CASE_ID)

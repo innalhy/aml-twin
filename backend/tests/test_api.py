@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -61,6 +62,10 @@ class ApiTest(unittest.TestCase):
             ).fetchone()
         finally:
             conn.close()
+
+    def _days_ago(self, days: int) -> str:
+        moment = datetime.now(timezone.utc) - timedelta(days=days)
+        return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
     def test_health_stays(self) -> None:
         response = self.client.get("/health")
@@ -175,6 +180,37 @@ class ApiTest(unittest.TestCase):
             json={"choice_id": "not-a-choice"},
         )
         self.assertEqual(bad.status_code, 400)
+
+    def test_padded_or_cased_case_id_does_not_open_a_session(self) -> None:
+        for case_id in (" deepfake-hk-001", "deepfake-hk-001 ", "DEEPFAKE-HK-001"):
+            with self.subTest(case_id=case_id):
+                opened = self.client.post("/sessions", json={"case_id": case_id})
+                self.assertEqual(opened.status_code, 404, opened.text)
+                self.assertEqual(opened.json()["detail"], "unknown case_id")
+                detail = self.client.get(f"/cases/{case_id}")
+                self.assertEqual(detail.status_code, 404, detail.text)
+                self.assertEqual(detail.json()["detail"], "unknown case_id")
+        self.assertEqual(self.client.get("/sessions").json(), {"sessions": []})
+
+    def test_a_choice_from_another_node_does_not_rewrite_the_row(self) -> None:
+        opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
+        moved = self.client.post(
+            f"/sessions/{opened['session_id']}/decisions",
+            json={"choice_id": "pass_video"},
+        )
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()["node"]["id"], "n_alert_triage")
+        before = self._stored(opened["session_id"])
+        stale = self.client.post(
+            f"/sessions/{opened['session_id']}/decisions",
+            json={"choice_id": "reject_onboarding"},
+        )
+        self.assertEqual(stale.status_code, 400, stale.text)
+        self.assertEqual(stale.json()["detail"], "unknown choice reject_onboarding")
+        self.assertEqual(self._stored(opened["session_id"]), before)
+        again = self.client.get(f"/sessions/{opened['session_id']}").json()
+        self.assertEqual(again["status"], "open")
+        self.assertEqual(again["node"]["id"], "n_alert_triage")
 
     def test_rejected_choice_does_not_rewrite_the_row(self) -> None:
         opened = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
@@ -745,8 +781,9 @@ class ApiTest(unittest.TestCase):
             json={"choice_id": "reject_onboarding"},
         )
         self.assertEqual(closed.status_code, 200, closed.text)
-        self._stamp(older, "2026-03-01T00:00:00Z")
-        self._stamp(newer, "2026-03-03T00:00:00Z")
+        # Dates sit inside the seven-day TTL, so the cap chooses the row.
+        self._stamp(older, self._days_ago(4))
+        self._stamp(newer, self._days_ago(2))
         third = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()["session_id"]
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
         self.assertEqual(listed, [third, older])
@@ -763,8 +800,8 @@ class ApiTest(unittest.TestCase):
         )
         self.assertEqual(closed.status_code, 200, closed.text)
         # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(older["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-27T00:00:00Z")
+        self._stamp(older["session_id"], self._days_ago(4))
+        self._stamp(newer["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -951,9 +988,9 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(done.status_code, 200, done.text)
         kept_open = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(newer["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(kept_open["session_id"], "2026-11-27T00:00:00Z")
+        self._stamp(oldest["session_id"], self._days_ago(4))
+        self._stamp(newer["session_id"], self._days_ago(3))
+        self._stamp(kept_open["session_id"], self._days_ago(1))
 
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         listed = [row["session_id"] for row in self.client.get("/sessions").json()["sessions"]]
@@ -974,9 +1011,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(done.status_code, 200, done.text)
         open_keep = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
         # Dates sit inside the seven-day TTL, so the cap chooses the row.
-        self._stamp(open_oldest["session_id"], "2026-11-22T00:00:00Z")
-        self._stamp(open_keep["session_id"], "2026-11-25T00:00:00Z")
-        self._stamp(closed_row["session_id"], "2026-11-27T00:00:00Z")
+        self._stamp(open_oldest["session_id"], self._days_ago(4))
+        self._stamp(open_keep["session_id"], self._days_ago(3))
+        self._stamp(closed_row["session_id"], self._days_ago(1))
 
         use_store(store_path(), cap=2)
         incoming = self.client.post("/sessions", json={"case_id": "deepfake-hk-001"}).json()
