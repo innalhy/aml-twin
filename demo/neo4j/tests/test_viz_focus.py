@@ -340,6 +340,23 @@ class VizFocusTest(unittest.TestCase):
         self.assertTrue(all(edge["from"] != "MIX" and edge["to"] != "MIX" for edge in edges))
         self.assertNotIn("cdn.jsdelivr.net", html)
 
+    def test_unknown_focus_shows_no_accounts(self) -> None:
+        smurf = _case("G-SMURF-HUB", "smurfing", ("HUB", "P1"))
+        story = _story_index((smurf,))
+        bundle = _ledger(
+            _accounts("HUB", "P1", "BYSTANDER"),
+            payments=pd.DataFrame(
+                [_payment("T1", "P1", "HUB", 1000, "slice")],
+                columns=TRANSACTION_COLUMNS,
+            ),
+        )
+        self.assertEqual(_visible_ids(bundle, (smurf,), story, "nope"), set())
+        html = network_html(bundle, (smurf,), focus="nope")
+        self.assertEqual(_drawn_nodes(html), [])
+        self.assertEqual(_drawn_edges(html), [])
+        whole = network_html(bundle, (smurf,), focus=None)
+        self.assertEqual({node["id"] for node in _drawn_nodes(whole)}, {"HUB", "P1", "BYSTANDER"})
+
 
 
 def _accounts(*account_ids: str) -> pd.DataFrame:

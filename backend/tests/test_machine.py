@@ -393,6 +393,12 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertEqual(unlisted["bucket"], "unlisted")
         self.assertFalse(unlisted["rule_follow"])
         self.assertFalse(unlisted["poor_path"])
+        blank = teaching_mark(script, "")
+        self.assertEqual(blank["disposition"], "")
+        self.assertEqual(blank["bucket"], "unlisted")
+        self.assertFalse(blank["rule_follow"])
+        self.assertFalse(blank["poor_path"])
+        self.assertFalse(blank["incomplete"])
 
     def test_broken_graphs_fail_instead_of_walking_forever(self) -> None:
         unknown = _script("n1", [{"id": "n1", "type": "puzzle"}])

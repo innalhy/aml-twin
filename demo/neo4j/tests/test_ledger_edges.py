@@ -394,6 +394,48 @@ class LedgerValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(LedgerError, "Unknown account id MISSING"):
             bundle.row_of("MISSING")
 
+    def test_missing_required_upload_columns_are_refused(self) -> None:
+        pair = [_account("A"), _account("B")]
+        paid = [_payment("T1", "A", "B")]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pd.DataFrame(pair, columns=ACCOUNT_COLUMNS).drop(columns=["kind"]).to_csv(
+                root / "accounts.csv", index=False
+            )
+            pd.DataFrame(paid, columns=TRANSACTION_COLUMNS).to_csv(
+                root / "transactions.csv", index=False
+            )
+            with self.assertRaisesRegex(LedgerError, "accounts.csv is missing column"):
+                load_directory(root, "no kind")
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pd.DataFrame(pair, columns=ACCOUNT_COLUMNS).to_csv(root / "accounts.csv", index=False)
+            pd.DataFrame(paid, columns=TRANSACTION_COLUMNS).drop(columns=["from_account"]).to_csv(
+                root / "transactions.csv", index=False
+            )
+            with self.assertRaisesRegex(LedgerError, "transactions.csv is missing column"):
+                load_directory(root, "no from")
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pd.DataFrame(pair, columns=ACCOUNT_COLUMNS).to_csv(root / "accounts.csv", index=False)
+            pd.DataFrame(paid, columns=TRANSACTION_COLUMNS).to_csv(
+                root / "transactions.csv", index=False
+            )
+            pd.DataFrame([{"account_id": "A"}]).to_csv(root / "reference_wallets.csv", index=False)
+            with self.assertRaisesRegex(LedgerError, "reference_wallets.csv is missing column"):
+                load_directory(root, "short wallets")
+
+    def test_a_wallet_can_send_a_payment(self) -> None:
+        bundle = _bundle(
+            [_account("MIX", kind="wallet", segment="wallet"), _account("B")],
+            [_payment("T1", "MIX", "B", 8000)],
+        )
+        self.assertEqual(bundle.transactions["from_account"].tolist(), ["MIX"])
+        self.assertEqual(bundle.transactions["to_account"].tolist(), ["B"])
+        self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
+
 
 class AmountLineTest(unittest.TestCase):
     def test_line_includes_equals_and_refuses_a_negative_line(self) -> None:
