@@ -383,6 +383,14 @@ class LedgerValidationTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(LedgerError, "relationships.csv is missing column"):
                 load_directory(root, "short relationships")
+            pd.DataFrame([{"from_id": "A", "to_id": "B", "rel_type": "KNOWS", "note": ""}]).to_csv(
+                root / "relationships.csv", index=False
+            )
+            pd.DataFrame([{"account_id": "B", "list_name": "sandbox_mixer_watchlist"}]).to_csv(
+                root / "reference_wallets.csv", index=False
+            )
+            with self.assertRaisesRegex(LedgerError, "reference_wallets.csv is missing column"):
+                load_directory(root, "short watchlist")
 
     def test_unknown_account_id_is_named_as_itself_and_refused_as_a_row(self) -> None:
         bundle = _bundle(
@@ -620,6 +628,14 @@ class DetectorBoundaryTest(unittest.TestCase):
                     bundle.accounts.loc[bundle.accounts["account_id"] == "HUB", "segment"].iloc[0],
                     segment.strip(),
                 )
+
+    def test_a_slice_just_under_the_line_still_counts(self) -> None:
+        kept = graph_cases(self._smurf(5, 9999))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].case_id, "G-SMURF-HUB")
+        self.assertEqual(kept[0].amount_hkd, 49995)
+        self.assertEqual(kept[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
+        self.assertEqual(graph_cases(self._smurf(5, 10000)), ())
 
     def test_cycle_cutoffs(self) -> None:
         closed = graph_cases(
@@ -1206,6 +1222,29 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(dropped[0].txn_ids, ("T-MIX",))
         self.assertEqual(dropped[0].amount_hkd, 5000)
         self.assertNotIn("SRC", dropped[0].account_ids)
+
+    def test_outbound_only_before_the_first_inbound_does_not_qualify_the_middle(self) -> None:
+        wallets = pd.DataFrame([_wallet("MIX")], columns=WALLET_COLUMNS)
+        accounts = [
+            _account("SRC"),
+            _account("PT"),
+            _account("MIX", kind="wallet", segment="wallet"),
+        ]
+        # The only outbound left before any money arrived, so the last outbound
+        # is earlier than the first inbound. The middle is not a pass-through.
+        payments = [
+            _payment("T-OUT", "PT", "MIX", 20000, "2026-03-03T08:00:00"),
+            _payment("T-IN", "SRC", "PT", 20000, "2026-03-03T10:00:00"),
+        ]
+        cases = graph_cases(
+            _bundle(accounts, payments, wallets=wallets, source_name="outbound-before-inbound")
+        )
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].account_ids, ("MIX", "PT"))
+        self.assertEqual(cases[0].txn_ids, ("T-OUT",))
+        self.assertEqual(cases[0].amount_hkd, 20000)
+        self.assertNotIn("SRC", cases[0].account_ids)
+        self.assertNotIn("T-IN", cases[0].txn_ids)
 
     def test_padded_narrative_labels_collapse_and_blank_notes_are_dropped(self) -> None:
         accounts = [
