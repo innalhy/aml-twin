@@ -394,6 +394,16 @@ class LedgerValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(LedgerError, "Unknown account id MISSING"):
             bundle.row_of("MISSING")
 
+    def test_blank_payment_endpoints_are_refused(self) -> None:
+        pair = [_account("A"), _account("B")]
+        for payment in (
+            _payment("T1", "  ", "B"),
+            _payment("T1", "A", "   "),
+        ):
+            with self.subTest(payment=payment):
+                with self.assertRaisesRegex(LedgerError, "Missing: \\."):
+                    _bundle(pair, [payment])
+
 
 class AmountLineTest(unittest.TestCase):
     def test_line_includes_equals_and_refuses_a_negative_line(self) -> None:
@@ -570,6 +580,12 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(floor[0].txn_ids, ("T1", "T2", "T3", "T4", "T5", "T6"))
 
         self.assertEqual(graph_cases(self._smurf(5, 6000, hub_kind="wallet")), ())
+
+        padded_hub = graph_cases(self._smurf(5, 6000, hub_kind=" bank_account "))
+        self.assertEqual(len(padded_hub), 1)
+        self.assertEqual(padded_hub[0].case_id, "G-SMURF-HUB")
+        self.assertEqual(padded_hub[0].amount_hkd, 30000)
+        self.assertEqual(padded_hub[0].txn_ids, ("T1", "T2", "T3", "T4", "T5"))
 
         wallet_payer = [
             _account("P1", kind="wallet", segment="wallet"),

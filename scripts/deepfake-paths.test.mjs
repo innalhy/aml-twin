@@ -168,6 +168,10 @@ export function runDeepfakePathTests() {
   assert.throws(() => applyPatch(scored, { "risk.score_delta": true }), /finite number/);
   assert.throws(() => applyPatch(scored, { "risk.score_delta": false }), /finite number/);
   assert.equal(scored.risk.score, 1);
+  const stringFlags = { risk: { score: 10, flags: "KEEP" } };
+  assert.throws(() => applyPatch(stringFlags, { "risk.flags_add": ["R1_BLOCK"] }), /existing array/);
+  assert.equal(stringFlags.risk.flags, "KEEP");
+  assert.equal(stringFlags.risk.score, 10);
   assert.throws(() => applyPatch({ account: { opened: false } }, { "missing.leaf": true }), /no parent/);
 
   const sample = play(script, ["pass_video", "file_str"]);
