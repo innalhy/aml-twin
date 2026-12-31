@@ -394,6 +394,32 @@ class LedgerValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(LedgerError, "Unknown account id MISSING"):
             bundle.row_of("MISSING")
 
+    def test_padded_ids_are_stored_stripped_and_comma_amounts_are_refused(self) -> None:
+        pair = [_account("A"), _account("B")]
+        padded = _bundle(
+            pair,
+            [_payment(" T1 ", "A", "B", 8000)],
+            relationships=pd.DataFrame(
+                [{"from_id": "A", "to_id": " B ", "rel_type": "KNOWS", "note": ""}],
+                columns=RELATIONSHIP_COLUMNS,
+            ),
+        )
+        self.assertEqual(padded.transactions["txn_id"].tolist(), ["T1"])
+        self.assertEqual(padded.relationships["to_id"].tolist(), ["B"])
+
+        with self.assertRaisesRegex(LedgerError, "amount_hkd must be a number"):
+            _bundle(pair, [_payment("T1", "A", "B", "8,000")])
+
+        with self.assertRaisesRegex(LedgerError, "Duplicate watchlist account_id"):
+            _bundle(
+                [_account("MIX", kind="wallet", segment="wallet"), _account("B")],
+                [_payment("T1", "B", "MIX", 20000)],
+                wallets=pd.DataFrame(
+                    [_wallet("MIX"), _wallet(" MIX ")],
+                    columns=WALLET_COLUMNS,
+                ),
+            )
+
 
 class AmountLineTest(unittest.TestCase):
     def test_line_includes_equals_and_refuses_a_negative_line(self) -> None:
