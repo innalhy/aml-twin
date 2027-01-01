@@ -213,6 +213,7 @@ class LibraryGuardTest(unittest.TestCase):
                 ):
                     load_library()
 
+
 class RuleFlagRecordingTest(unittest.TestCase):
     def _script(self) -> dict:
         return {
