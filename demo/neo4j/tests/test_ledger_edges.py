@@ -896,6 +896,15 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(four[0].amount_hkd, 20000)
         self.assertEqual(graph_cases(self._ring("ABCDE")), ())
 
+    def test_a_self_loop_is_not_a_circular_flow(self) -> None:
+        loop = _bundle(
+            [_account("A")],
+            [_payment("T-SELF", "A", "A", 8000, "2026-03-03T10:00:00")],
+            source_name="self-loop",
+        )
+        self.assertEqual(loop.transactions["txn_id"].tolist(), ["T-SELF"])
+        self.assertEqual(graph_cases(loop), ())
+
     def test_mule_search_stops_after_five_hundred_paths(self) -> None:
         # 12 relays by 20 direct senders is the last shape at the path cap.
         # The account cap alone does not stop this search.

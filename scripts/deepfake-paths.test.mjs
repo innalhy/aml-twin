@@ -169,6 +169,10 @@ export function runDeepfakePathTests() {
   assert.throws(() => applyPatch(scored, { "risk.score_delta": false }), /finite number/);
   assert.equal(scored.risk.score, 1);
   assert.throws(() => applyPatch({ account: { opened: false } }, { "missing.leaf": true }), /no parent/);
+  const nullScore = { risk: { score: null, flags: ["KEEP"] } };
+  assert.throws(() => applyPatch(nullScore, { "risk.score_delta": 1 }), /existing number/);
+  assert.equal(nullScore.risk.score, null);
+  assert.deepEqual(nullScore.risk.flags, ["KEEP"]);
 
   const sample = play(script, ["pass_video", "file_str"]);
   return {

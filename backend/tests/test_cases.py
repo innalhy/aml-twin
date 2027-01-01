@@ -200,6 +200,18 @@ class LibraryGuardTest(unittest.TestCase):
                 with self.assertRaisesRegex(CaseLibraryError, "the limit is"):
                     load_library()
 
+    def test_string_flags_add_does_not_satisfy_a_listed_rule_flag(self) -> None:
+        script = _valid_script()
+        script["nodes"][0]["choices"][0]["effects"] = {"risk.flags_add": "LISTED_FLAG"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, [("bad.example.json", script, None)])
+            with _isolated(root):
+                with self.assertRaisesRegex(
+                    CaseLibraryError,
+                    "flag LISTED_FLAG is not written by flags_add",
+                ):
+                    load_library()
 
 class RuleFlagRecordingTest(unittest.TestCase):
     def _script(self) -> dict:

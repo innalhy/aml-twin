@@ -289,6 +289,15 @@ class EffectsTest(unittest.TestCase):
         apply_patch(twin, {"risk.score_delta": 0})
         self.assertEqual(twin["risk"]["score"], -15)
 
+    def test_null_stored_score_is_refused(self) -> None:
+        twin = {"risk": {"score": None, "flags": ["KEEP"]}}
+        before = json.dumps(twin)
+        with self.assertRaisesRegex(ScriptError, "needs an existing number"):
+            apply_patch(twin, {"risk.score_delta": 1})
+        self.assertEqual(json.dumps(twin), before)
+        self.assertIsNone(twin["risk"]["score"])
+        self.assertEqual(twin["risk"]["flags"], ["KEEP"])
+
 
 class DeepfakeTest(unittest.TestCase):
     def test_eight_endings(self) -> None:
@@ -809,6 +818,44 @@ class MachineEdgeTest(unittest.TestCase):
         self.assertEqual(state["twin"]["risk"]["score"], 21)
         self.assertEqual(state["twin"]["disposition"], "held")
         self.assertTrue(teaching_mark(script, "held")["rule_follow"])
+
+    def test_a_flag_already_on_the_twin_is_not_recorded_again(self) -> None:
+        script = _script(
+            "n_decide",
+            [
+                {
+                    "id": "n_decide",
+                    "type": "decision",
+                    "choices": [
+                        {
+                            "id": "hold",
+                            "label": "Hold",
+                            "effects": {"risk.flags_add": ["R1_BLOCK", "R1_OVERRIDDEN"]},
+                            "next": "n_out",
+                        }
+                    ],
+                },
+                {"id": "n_out", "type": "outcome"},
+            ],
+        )
+        script["initial_twin_state"] = {
+            "disposition": None,
+            "risk": {"score": 0, "flags": ["R1_BLOCK", "R1_OVERRIDDEN"]},
+        }
+        script["rules"] = [
+            {
+                "id": "R1",
+                "when": "x",
+                "then": "y",
+                "flags": ["R1_BLOCK", "R1_OVERRIDDEN"],
+            }
+        ]
+        state = play(script, ["hold"])
+        self.assertEqual(state["twin"]["risk"]["flags"], ["R1_BLOCK", "R1_OVERRIDDEN"])
+        self.assertFalse(any(event["type"] == "rule_flagged" for event in state["events"]))
+        self.assertFalse(any(event["type"] == "override" for event in state["events"]))
+        made = [event for event in state["events"] if event["type"] == "decision_made"]
+        self.assertEqual([event["choice_id"] for event in made], ["hold"])
 
 
 def _script(start: str, nodes: list[dict], teaching: dict | None = None) -> dict:
