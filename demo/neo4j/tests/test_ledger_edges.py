@@ -239,6 +239,20 @@ class LedgerValidationTest(unittest.TestCase):
         self.assertEqual(bundle.accounts["account_id"].tolist(), ["A", "B"])
         self.assertEqual(int(bundle.transactions["amount_hkd"].iloc[0]), 8000)
 
+    def test_millisecond_stamps_are_kept_and_sorted(self) -> None:
+        bundle = _bundle(
+            [_account("A"), _account("B")],
+            [
+                _payment("T2", "A", "B", 1000, "2026-03-03T10:00:00.500"),
+                _payment("T1", "A", "B", 1000, "2026-03-03T10:00:00"),
+            ],
+        )
+        self.assertEqual(bundle.transactions["txn_id"].tolist(), ["T1", "T2"])
+        self.assertEqual(
+            [str(value) for value in bundle.transactions["booked_at"]],
+            ["2026-03-03 10:00:00", "2026-03-03 10:00:00.500000"],
+        )
+
     def test_non_finite_amounts_are_refused(self) -> None:
         pair = [_account("A"), _account("B")]
         for raw in ("nan", "NaN", "inf", "+inf", "-inf"):
@@ -1965,6 +1979,41 @@ class DetectorBoundaryTest(unittest.TestCase):
         self.assertEqual(len(kept), 1)
         self.assertEqual(set(kept[0].txn_ids), {"T-LATE", "T2", "T3"})
         self.assertEqual(kept[0].amount_hkd, 15000)
+
+    def test_a_reverse_time_cycle_still_closes_inside_the_window(self) -> None:
+        kept = graph_cases(
+            self._cycle(
+                [
+                    ("T1", "A", "B", 5000, "2026-03-03T12:00:00"),
+                    ("T2", "B", "C", 5000, "2026-03-03T11:00:00"),
+                    ("T3", "C", "A", 5000, "2026-03-03T10:00:00"),
+                ]
+            )
+        )
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].typology, "circular_flow")
+        self.assertEqual(set(kept[0].txn_ids), {"T1", "T2", "T3"})
+        self.assertEqual(kept[0].amount_hkd, 15000)
+
+        late = graph_cases(
+            self._cycle(
+                [
+                    ("T1", "A", "B", 5000, "2026-03-03T10:00:00"),
+                    ("T2", "B", "C", 5000, "2026-03-03T11:00:00"),
+                    ("T3", "C", "A", 5000, "2026-03-06T10:00:00.001"),
+                ]
+            )
+        )
+        self.assertEqual(late, ())
+
+        spread = (
+            "2026-03-03T10:00:00",
+            "2026-03-04T10:00:00",
+            "2026-03-05T10:00:00",
+            "2026-03-06T09:00:00",
+            "2026-03-06T10:00:00.001",
+        )
+        self.assertEqual(graph_cases(self._smurf(5, 6000, times=spread)), ())
 
 
 class ReportColumnTest(unittest.TestCase):

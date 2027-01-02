@@ -289,6 +289,31 @@ class EffectsTest(unittest.TestCase):
         apply_patch(twin, {"risk.score_delta": 0})
         self.assertEqual(twin["risk"]["score"], -15)
 
+    def test_missing_score_and_flags_keys_are_refused(self) -> None:
+        missing_score = {"risk": {"flags": ["KEEP"]}}
+        before_score = json.dumps(missing_score)
+        with self.assertRaisesRegex(ScriptError, "needs an existing number at risk.score"):
+            apply_patch(missing_score, {"risk.score_delta": 1})
+        self.assertEqual(json.dumps(missing_score), before_score)
+
+        missing_flags = {"risk": {"score": 10}}
+        before_flags = json.dumps(missing_flags)
+        with self.assertRaisesRegex(ScriptError, "needs an existing array at risk.flags"):
+            apply_patch(missing_flags, {"risk.flags_add": ["NEW"]})
+        self.assertEqual(json.dumps(missing_flags), before_flags)
+
+        listed_score = {"risk": {"score": [10], "flags": ["KEEP"]}}
+        before_listed = json.dumps(listed_score)
+        with self.assertRaisesRegex(ScriptError, "needs an existing number at risk.score"):
+            apply_patch(listed_score, {"risk.score_delta": 1})
+        self.assertEqual(json.dumps(listed_score), before_listed)
+        self.assertEqual(listed_score["risk"]["flags"], ["KEEP"])
+
+        created = {"risk": {"score": 10, "flags": ["KEEP"]}}
+        self.assertEqual(apply_patch(created, {"phase": "open"}), [])
+        self.assertEqual(created["phase"], "open")
+        self.assertEqual(created["risk"], {"score": 10, "flags": ["KEEP"]})
+
 
 class DeepfakeTest(unittest.TestCase):
     def test_eight_endings(self) -> None:

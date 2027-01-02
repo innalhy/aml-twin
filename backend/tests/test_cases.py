@@ -152,12 +152,15 @@ class LibraryGuardTest(unittest.TestCase):
         unlisted = _valid_script(extra_flags=["R9_GHOST"])
         missing_flags = _valid_script()
         missing_flags["rules"] = [{"id": "R1", "flags": []}]
+        absent_flags = _valid_script()
+        absent_flags["rules"] = [{"id": "R1"}]
         never_written = _valid_script()
         never_written["rules"] = [{"id": "R1", "flags": ["NEVER_WRITTEN"]}]
         checks = [
             (duplicated, "duplicate node id n1"),
             (unlisted, "flag R9_GHOST is a rule flag and is not listed"),
             (missing_flags, "rule R1 has no flags"),
+            (absent_flags, "rule R1 has no flags"),
             (never_written, "flag NEVER_WRITTEN is not written by flags_add"),
         ]
         for script, message in checks:
